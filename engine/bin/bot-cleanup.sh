@@ -22,8 +22,17 @@ keep_reason() { # dir → prints why it must stay, empty if it can go
 	[ -n "$(git -C "$1" branch -r --contains HEAD 2>/dev/null)" ] || echo "HEAD not pushed to a remote"
 }
 
+return_unused_claim() { # builder worktree: give back a claim this run left unused (#268), before the worktree can go
+	case "$(basename "$1")" in bot-builder-*) ;; *) return 0 ;; esac
+	bash "$(dirname "$0")/claim.sh" return "$1" || {
+		echo "$(date -u +%FT%TZ) bot-cleanup.sh: claim.sh return failed for $1" | { tee -a "$STATE_DIR/logs/errors.log" >&2 || true; }
+	}
+}
+
 clean_one() { # dir [sweep]
 	local d="$1" why
+	# End of run only: a sweep can see a paused builder whose worktree looks idle, and must not take its claim.
+	[ -n "${2:-}" ] || return_unused_claim "$d"
 	why="$(keep_reason "$d")"
 	if [ -n "$why" ]; then
 		local t="${FACTORY_SHARED_TARGET:-target}"

@@ -1,11 +1,42 @@
 #!/usr/bin/env bash
 # The builder takes work. Prints MODE=new|rework, ISSUE, PR, BRANCH (and BASE for new work). Work sent back comes first.
+# claim.sh take <opus|sonnet>: the builder's take-work command. Same claim as `claim.sh <lane>`, but the assignment lines
+# stay on stdout (eval "$(claim.sh …)" consumes them, so the run sees an empty success and stops without building).
+# A second take from the same worktree reprints that worktree's unused claim instead of hitting WIP full on itself.
 . "$(dirname "$0")/lib.sh"
+
+claim_stamp_path() { # worktree claim file, outside the tree so it is never committed
+	local gd; gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || return 1
+	echo "$gd/factory-claim"
+}
+write_claim_stamp() { # assignment lines on stdin
+	local f; f="$(claim_stamp_path)" || return 0
+	cat >"$f"
+}
+reprint_claim() { # this worktree already claimed and has not used it: print the stamp and succeed
+	local f ws ref n labels
+	f="$(claim_stamp_path)" || return 1
+	[ -s "$f" ] || return 1
+	ws="$(basename "$REPO_ROOT")"
+	MODE= ISSUE= PR=
+	# Stamp is KEY=value lines written by this script, never attacker-controlled shell.
+	# shellcheck disable=SC1090
+	. "$f"
+	if [ "${MODE:-}" = rework ]; then ref="pr#${PR:-}"; n="${PR:-}"
+	else ref="issue#${ISSUE:-}"; n="${ISSUE:-}"; fi
+	[ -n "$n" ] || return 1
+	labels="$(gh api "repos/$FACTORY_REPO/issues/$n/labels" --jq '.[].name')" || return 1
+	grep -qxF factory:building <<<"$labels" || return 1
+	[ -s "$RUNS" ] || return 1
+	[ "$(jq -Rnr --arg r "$ref" --arg w "$ws" '[inputs | fromjson? | objects] | map(select(.ref == $r)) | last | select(.ws == $w and (.result == "claimed" or .result == "claimed-rework")) | .ref' "$RUNS")" = "$ref" ] || return 1
+	cat "$f"
+	return 0
+}
 
 # claim.sh return <worktree>: RUN.md step 5, before bot-cleanup.sh. A builder run that claimed work and ends leaving nothing
 # for it gives the claim back, so the lane's next slot can take work (#268; #193 stayed claimed after a run piped its claim
-# line and so never saw it). Here, not in bot-cleanup.sh: as a ledger script this runs as it is on origin/main (#195), while
-# bot-cleanup.sh runs from the main checkout, which can lag. A claim of this worktree is returned only when it is still the
+# line and so never saw it). bot-cleanup.sh also calls this for bot-builder-* worktrees, so a run that skips step 5 still
+# releases an unused claim. A claim of this worktree is returned only when it is still the
 # last run-log line for its ref (nothing opened, no other run claimed it since), the ref is still at factory:building, and
 # the worktree holds no commit missing from a remote (unpushed work stays claimed). Then a new issue with no pushed
 # factory/<n>-* branch goes back to factory:ready; a rework PR whose head has not moved since the claim goes back to
@@ -64,19 +95,30 @@ if [ "${1:-}" = return ]; then
 	exit 0
 fi
 
-lane="${1:?lane opus|sonnet}"
+take=""
+if [ "${1:-}" = take ]; then
+	take=1
+	lane="${2:?usage: claim.sh take <opus|sonnet>}"
+else
+	lane="${1:?lane opus|sonnet}"
+fi
 # One lock for every lane: the WIP checks (per lane and FACTORY_WIP_PRS across lanes) and the building label must be
 # atomic, or several runs at once all see "room left".
 # lockf holds a kernel lock on the file for the whole run and drops it when the process dies, so no stale lock is left.
 # -k keeps the file (deleting it would let a run waiting on the old inode and a run creating a new file both get in). Waits up to 30 seconds.
 [ -n "${CLAIM_LOCKED:-}" ] || CLAIM_LOCKED=1 exec lockf -k -t "${FACTORY_CLAIM_LOCK_WAIT:-60}" "$STATE_DIR/claim.lock" "$0" "$@"
+if [ -n "$take" ]; then
+	reprint_claim && exit 0
+fi
 pr="$(gh pr list -R "$FACTORY_REPO" --state open --label factory:rework --label "builder:$lane" --json number,headRefName,headRefOid --jq 'sort_by(.number)[0] // empty | "\(.number) \(.headRefName) \(.headRefOid)"')"
 if [ -n "$pr" ]; then
 	set -- $pr
 	issue="$(issue_of_pr "$1")"
 	# A failed label write leaves the PR at factory:rework, where the lane's next slot would claim it too (#292): no claim.
 	set_stage pr "$1" building || die "could not move PR #$1 to factory:building, so it is not claimed; the next slot tries again"
-	echo "MODE=rework"; echo "PR=$1"; echo "ISSUE=$issue"; echo "BRANCH=$2"
+	claim_out="$(printf 'MODE=rework\nPR=%s\nISSUE=%s\nBRANCH=%s\n' "$1" "$issue" "$2")"
+	printf '%s\n' "$claim_out"
+	printf '%s\n' "$claim_out" | write_claim_stamp
 	log_run "builder-$lane" "pr#$1" claimed-rework 0 "head=$3" # claim.sh return: an unmoved head means the run left nothing (#268)
 	exit 0
 fi
@@ -85,11 +127,13 @@ wip_var="FACTORY_WIP_$(echo "$lane" | tr a-z A-Z)"
 building="$(gh api "repos/$FACTORY_REPO/issues?state=open&labels=factory:building,builder:$lane&per_page=100" --jq '[.[]|select(.pull_request|not)]|length')"
 if [ "$building" -ge "${!wip_var:-1}" ]; then
 	log_run "builder-$lane" "-" wip-full 0 "building=$building"
+	[ -z "$take" ] || echo "factory: WIP full ($building/${!wip_var:-1}) for lane $lane"
 	die "WIP full ($building/${!wip_var:-1}) for lane $lane"
 fi
 inflight="$(prs_in_flight)"
 if [ "$inflight" -ge "${FACTORY_WIP_PRS:-3}" ]; then
 	log_run "builder-$lane" "-" wip-full 0 "prs=$inflight"
+	[ -z "$take" ] || echo "factory: WIP full ($inflight/${FACTORY_WIP_PRS:-3} PRs in flight)"
 	die "WIP full ($inflight/${FACTORY_WIP_PRS:-3} PRs in flight)"
 fi
 issue="" unknown=""
@@ -99,7 +143,10 @@ for n in $(ready_issues "$lane"); do
 	fi
 	if [ -z "$waits" ]; then issue="$n"; break; fi # waiting on a dependency: passed over quietly (no run-log line each run)
 done
-[ -n "$issue" ] || die "no work for lane $lane${unknown:+ (could not verify the dependencies of$unknown)}"
+if [ -z "$issue" ]; then
+	[ -z "$take" ] || echo "factory: no work for lane $lane${unknown:+ (could not verify the dependencies of$unknown)}"
+	die "no work for lane $lane${unknown:+ (could not verify the dependencies of$unknown)}"
+fi
 title="$(gh issue view "$issue" -R "$FACTORY_REPO" --json title --jq .title)"
 slug="$(printf '%s' "$title" | LC_ALL=C tr -c 'A-Za-z0-9' '-' | tr 'A-Z' 'a-z' | tr -s '-' | sed 's/^-//;s/-$//' | cut -c1-40)"; slug="${slug:-issue-$issue}"
 # A branch an earlier run pushed for this issue (builder checkpoints, #4): this run continues from it, under its name
@@ -120,5 +167,7 @@ set_stage issue "$issue" building
 gh issue edit "$issue" -R "$FACTORY_REPO" --add-label "builder:$lane" --remove-label "builder:$([ "$lane" = opus ] && echo sonnet || echo opus)" >/dev/null || true
 gh issue edit "$issue" -R "$FACTORY_REPO" --add-assignee "$FACTORY_OWNER" >/dev/null || true
 gh issue comment "$issue" -R "$FACTORY_REPO" --body "🔨 Builder·$lane claimed this at $(now).${resumed:+ It continues from the pushed branch \`$branch\`.}" >/dev/null
-echo "MODE=new"; echo "ISSUE=$issue"; echo "PR="; echo "BRANCH=$branch"; echo "BASE=$base"
+claim_out="$(printf 'MODE=new\nISSUE=%s\nPR=\nBRANCH=%s\nBASE=%s\n' "$issue" "$branch" "$base")"
+printf '%s\n' "$claim_out"
+printf '%s\n' "$claim_out" | write_claim_stamp
 log_run "builder-$lane" "issue#$issue" claimed 0 "${resumed:+resumed $branch}"
