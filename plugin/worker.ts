@@ -9,7 +9,7 @@ import {
   applySouls, botPrompt, botsAway, botStates, changeStation, orcaBots, unsure, NO_LIST_GO_LIVE, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
   saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, saveFactoryFile, teamView, updateReady, type ChatModel, type Editable, type Env, type Job, type JobKind, type Outcome
 } from './core'
-import { botAvatar, syncAvatars } from './avatars'
+import { botAvatar, labelPictures, syncAvatars } from './avatars'
 import { listNeeds, messages, needsOf, readBoard, type RepoNeeds } from './notify'
 
 const KINDS: JobKind[] = ['install', 'update', 'tests', 'github', 'golive']
@@ -141,12 +141,19 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
 
   /** Pictures set in Orca for bots that live here go to the repository, in one pull request. */
   const failed = new Map<string, { sig: string; at: number }>()
+  const labelled = new Set<string>()
   const pictures = async (): Promise<void> => {
     const seen = new Set<string>()
     for (const repo of await knownRepos()) {
       const state = await stateDir(repo)
       if (!state || seen.has(state)) continue
       seen.add(state)
+      // Once per run of the plugin: a pull request opened by an earlier version has no label yet.
+      if (!labelled.has(state)) {
+        labelled.add(state)
+        const note = await labelPictures(env, repo).catch((e) => (orca.log(`labelling the pictures pull request failed: ${e instanceof Error ? e.message : String(e)}`), ''))
+        if (note) say(`${path.basename(repo)}: bot pictures`, note.slice(0, 200))
+      }
       const last = failed.get(state)
       const r = await syncAvatars(env, repo, (sig) => sig === last?.sig && Date.now() - last.at < AVATAR_RETRY_MS)
       if (!r) continue

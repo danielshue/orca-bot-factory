@@ -3,8 +3,8 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { AVATAR_MAX, botAvatar, syncAvatars } from './avatars'
-import { botPrompt, botStates, botsAway, setBotModel, startJob, teamView, type Job } from './core'
+import { AVATAR_MAX, botAvatar, labelPictures, syncAvatars } from './avatars'
+import { botPrompt, botStates, botsAway, getFactoryFile, saveFactoryFile, setBotModel, startJob, teamView, type Job } from './core'
 import { git, makeMachine } from './fixture'
 import { cleanImage } from './image'
 import { activateWith } from './worker'
@@ -240,6 +240,46 @@ test('no Go live when the bot list cannot be read', async () => {
     assert.deepEqual([o.away.block, o.away.unlisted], [true, true])
   } finally {
     await worker.deactivate()
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('saves are labelled no-issue-ref, and go ahead where that cannot be done', async () => {
+  const m = await pushed()
+  try {
+    const labels = () => (fs.existsSync(path.join(m.root, 'labels')) ? fs.readFileSync(path.join(m.root, 'labels'), 'utf8').trim().split('\n') : [])
+    const flag = (name: string, on: boolean) => (on ? fs.writeFileSync(path.join(m.root, name), '') : fs.rmSync(path.join(m.root, name)))
+    flag('no-label', true)
+    m.set(png(1))
+    const first = await syncAvatars(m.env, m.repo)
+    assert.deepEqual([first?.ok, m.created(), labels()], [true, 1, []])
+    assert.match(first!.note, /^The no-issue-ref label was not added \(this repository has none\)\. Pull request #7/)
+
+    // The open pull request gets it later, with no picture changed: from an earlier version, or a failed try.
+    flag('no-label', false)
+    assert.equal(await labelPictures(m.env, m.repo), '')
+    assert.deepEqual(labels(), ['repos/acme/app/issues/7/labels'])
+
+    flag('no-add', true)
+    m.set(png(2))
+    const second = await syncAvatars(m.env, m.repo)
+    assert.equal(second?.ok, true)
+    assert.match(second!.note, /could not be added \(add refused\)[\s\S]*Added to pull request #7/)
+    flag('no-add', false)
+
+    // A settings save has no issue either.
+    const f = await getFactoryFile(m.env, m.repo, 'config.sh')
+    const saved = await saveFactoryFile(m.env, m.repo, 'config.sh', f.text + '# x\n', f.hash)
+    assert.equal(saved.ok, true, saved.problems.join('\n'))
+    assert.equal(labels().length, 2)
+
+    // A branch someone else pushed to is not labelled.
+    const branch = m.branches().find((b) => b.includes('avatars'))!
+    git(m.bare, 'update-ref', `refs/heads/${branch}`, 'refs/heads/main')
+    fs.writeFileSync(path.join(m.root, 'prs.json'), JSON.stringify([{ number: 7, url: 'u', headRefName: branch, isCrossRepository: false }]))
+    assert.equal(await labelPictures(m.env, m.repo), '')
+    assert.equal(labels().length, 2)
+  } finally {
     fs.rmSync(m.root, { recursive: true, force: true })
   }
 })

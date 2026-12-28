@@ -6,7 +6,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { boardFrom, botNamed, oneAtATime, orcaBots, repoInfo, type Env } from './core'
 import { cleanImage, imageType, type Ext } from './image'
-import { exec, listSource, PATH, proposeFiles, source, type Kind } from './repo'
+import { exec, exemptOpen, listSource, PATH, proposeFiles, source, type Kind } from './repo'
 
 const DIR = 'factory/avatars'
 /** A panel request may answer at most 1 MiB, and base64 adds a third. */
@@ -61,6 +61,15 @@ export async function botAvatar(env: Env, name: string, at: { repo: string; base
   const bot = botNamed((await orcaBots(env)) ?? [], name)
   const mine = bot?.home ? upload(bot.home) : null
   return mine ? dataUrl(mine.data, mine.ext) : null
+}
+
+/** The open pictures pull request gets its label even when no picture has changed since. Returns what to tell, or ''. */
+export async function labelPictures(env: Env, repo: string): Promise<string> {
+  const info = await repoInfo(repo)
+  if (!info.ok || !info.installed) return ''
+  // Only the machine that proposes pictures has any to label.
+  if (!(await git(repo, ['for-each-ref', '--count=1', `refs/bot-factory/pushed/${AVATARS.prefix}*`])).out.trim()) return ''
+  return exemptOpen(env.gh ?? 'gh', repo, info.base ?? 'main', info.slug!, AVATARS.prefix)
 }
 
 export type Synced = { ok: boolean; sig: string; note: string }
