@@ -336,8 +336,8 @@ function GoLive() {
         ]} />
       ) : null}
       {away ? (
-        <Callout tone="warning" title={away.unreachable ? `Could not reach ${away.on}` : `The factory's bots are on ${away.on}`}>
-          {away.unreachable ? `A bot that seems missing may live there. Go live once it answers.` : away.block ? `Go live in that Orca: a scheduler here would be a second one.` : `Some of them live there. Go live on one machine only.`}
+        <Callout tone="warning" title={away.unlisted ? "Orca's bot list could not be read" : away.unreachable ? `Could not reach ${away.on}` : `The factory's bots are on ${away.on}`}>
+          {away.unlisted ? `Where the factory's bots live is not known (orca bot list), so a scheduler here could be a second one. Go live once Orca answers.` : away.unreachable ? `A bot that seems missing may live there. Go live once it answers.` : away.block ? `Go live in that Orca: a scheduler here would be a second one.` : `Some of them live there. Go live on one machine only.`}
         </Callout>
       ) : null}
       <Row gap="sm">

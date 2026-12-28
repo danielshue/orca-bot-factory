@@ -228,3 +228,18 @@ test('bots on paired computers count, namesakes here do not stand in, and an una
     fs.rmSync(m.root, { recursive: true, force: true })
   }
 })
+
+test('no Go live when the bot list cannot be read', async () => {
+  const m = await pushed()
+  const host = mockHost({ results: { 'project.list': { projects: [], truncated: false } } })
+  const worker = await mountWorker({ default: (orca) => activateWith(orca, m.env, 1_000_000) }, { host })
+  try {
+    fs.writeFileSync(m.env.orca, '#!/bin/sh\nexit 1\n')
+    await assert.rejects(worker.request('job.start', { repo: m.repo, kind: 'golive' }), /bot list could not be read[\s\S]*second one/)
+    const o = (await worker.request('overview.get', { repo: m.repo })) as { away: { block: boolean; unlisted?: boolean } }
+    assert.deepEqual([o.away.block, o.away.unlisted], [true, true])
+  } finally {
+    await worker.deactivate()
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
