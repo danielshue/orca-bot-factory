@@ -238,7 +238,7 @@ export type Outcome = { ok: boolean; problems: string[]; note?: string; pr?: Pr 
 
 /** One save at a time for a repository: two at once would each open a pull request. */
 const saving = new Map<string, Promise<unknown>>()
-function oneAtATime<T>(repo: string, work: () => Promise<T>): Promise<T> {
+export function oneAtATime<T>(repo: string, work: () => Promise<T>): Promise<T> {
   const next = (saving.get(repo) ?? Promise.resolve()).then(work, work)
   saving.set(repo, next.catch(() => undefined))
   return next
@@ -300,7 +300,11 @@ export function saveFactoryFile(env: Env, repo: string, name: Editable, text: st
 
 export type TeamBot = { name: string; folder: string; role: string; purpose: string; coordinator?: boolean }
 export type BotState = TeamBot & {
-  /** Its folder in ~/.orca/bots, when Orca has it. */
+  /** Orca lists it on this machine. */
+  here: boolean
+  /** The server or computer it lives on when that is not this one, else ''. */
+  on: string
+  /** Its folder in ~/.orca/bots, when it lives here. */
   home: string | null
   /** Its id in Orca. */
   id: string | null
@@ -320,36 +324,53 @@ export function team(env: Env): TeamBot[] {
   return Array.isArray(t.bots) ? t.bots : []
 }
 
-/** The bots Orca has on this machine: name → folder. */
-export function orcaBots(env: Env): Map<string, string> {
-  const out = new Map<string, string>()
-  const dir = path.join(env.home, '.orca', 'bots')
-  let names: string[] = []
+/** A bot Orca lists. `on` names the server or computer it lives on, '' for this machine; `home` is its folder here. */
+export type OrcaBot = { id: string; name: string; agent: string | null; on: string; purpose: string; home: string | null }
+
+/** `orca bot list`: the truth for which bots exist and where. A folder in ~/.orca/bots that Orca does not list is a
+ *  leftover. null when Orca cannot be asked. */
+export async function orcaBots(env: Env): Promise<OrcaBot[] | null> {
+  const r = await run(env.orca, ['bot', 'list', '--json'], undefined, 30_000)
+  type Listed = { id?: unknown; name?: unknown; agent?: unknown; specialty?: unknown; server?: { on?: string; name?: string }; client?: { on?: string; name?: string } }
+  let list: Listed[]
   try {
-    names = fs.readdirSync(dir)
+    const j = JSON.parse(r.out)
+    if (r.code || !Array.isArray(j.result.bots)) return null
+    list = j.result.bots
   } catch {
-    return out
+    return null
   }
-  for (const d of names) {
+  const dir = path.join(env.home, '.orca', 'bots')
+  const homes = new Map<string, string>()
+  let folders: string[] = []
+  try {
+    folders = fs.readdirSync(dir)
+  } catch {
+    /* no bot lives here */
+  }
+  for (const d of folders) {
     try {
-      const j = JSON.parse(fs.readFileSync(path.join(dir, d, 'bot.json'), 'utf8'))
-      if (typeof j.name === 'string') out.set(j.name.toLowerCase(), path.join(dir, d))
+      const id = JSON.parse(fs.readFileSync(path.join(dir, d, 'bot.json'), 'utf8')).id
+      if (typeof id === 'string') homes.set(id, path.join(dir, d))
     } catch {
       /* not a bot */
     }
   }
-  return out
+  return list.flatMap((b) => {
+    if (typeof b.id !== 'string' || typeof b.name !== 'string') return []
+    const far = b.server ?? b.client
+    const on = far ? String(far.on || far.name || 'another computer') : ''
+    return [{ id: b.id, name: b.name, agent: typeof b.agent === 'string' ? b.agent : null, on, purpose: typeof b.specialty === 'string' ? b.specialty : '', home: on ? null : (homes.get(b.id) ?? null) }]
+  })
 }
 
-/** Id and agent from a bot folder's bot.json. */
-function botFile(home: string): { id: string | null; agent: string | null } | null {
-  try {
-    const j = JSON.parse(fs.readFileSync(path.join(home, 'bot.json'), 'utf8'))
-    return { id: typeof j.id === 'string' ? j.id : null, agent: typeof j.agent === 'string' ? j.agent : null }
-  } catch {
-    return null
-  }
+/** The listed bot of a name; the one on this machine comes first. */
+export const botNamed = (listed: readonly OrcaBot[], name: string): OrcaBot | undefined => {
+  const all = listed.filter((b) => b.name.toLowerCase() === name.toLowerCase())
+  return all.find((b) => !b.on) ?? all[0]
 }
+
+export const NO_LIST = "Orca's bot list could not be read (orca bot list), so which bots exist is not known"
 
 /** The model and effort a bot's chats use, as Orca confirmed them. */
 export type ChatModel = { model: string | null; effort: string | null; at: number }
@@ -362,9 +383,12 @@ export async function setBotModel(env: Env, name: string, model: string, effort:
   if (!m && !effort) throw invalid('choose a model or an effort')
   if (m && !/^[A-Za-z0-9][^\s]{0,199}$/.test(m)) throw invalid('a model id has no spaces and starts with a letter or digit')
   if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw invalid(`effort "${effort}" is not one of ${EFFORTS.join(', ')}`)
-  const home = orcaBots(env).get(name.toLowerCase())
-  const id = home ? botFile(home)?.id : null
-  if (!id) throw invalid(`Orca has no bot named ${name}`)
+  const listed = await orcaBots(env)
+  if (!listed) throw invalid(NO_LIST)
+  const bot = botNamed(listed, name)
+  if (!bot) throw invalid(`Orca has no bot named ${name}`)
+  if (bot.on) throw invalid(`${name} is on ${bot.on}: change its chat model there`)
+  const id = bot.id
   const r = await run(env.orca, ['bot', 'set', '--bot', id, ...(m ? ['--model', m] : []), ...(effort ? ['--effort', effort] : []), '--json'], undefined, 30_000)
   let j: { ok?: boolean; error?: { message?: string }; result?: { bot?: { launch?: { model?: string; options?: { effort?: string } } } } } | null = null
   try {
@@ -377,8 +401,8 @@ export async function setBotModel(env: Env, name: string, model: string, effort:
   return { id, model: launch?.model ?? (m || null), effort: launch?.options?.effort ?? (effort || null), at: Date.now() }
 }
 
-export function botStates(env: Env, repo?: string, bots: TeamBot[] = team(env), stations?: string): BotState[] {
-  const have = orcaBots(env)
+export async function botStates(env: Env, repo?: string, bots: TeamBot[] = team(env), stations?: string, listed?: OrcaBot[] | null): Promise<BotState[]> {
+  const have = (listed === undefined ? await orcaBots(env) : listed) ?? []
   const lead = team(env).find((b) => b.coordinator)?.folder
   const table = stations ?? (repo ? readFactoryFile(repo, 'stations.tsv') ?? '' : '')
   const byBot = new Map<string, string[]>()
@@ -388,12 +412,12 @@ export function botStates(env: Env, repo?: string, bots: TeamBot[] = team(env), 
     if (c.length > 1) byBot.set(c[1].toLowerCase(), [...(byBot.get(c[1].toLowerCase()) ?? []), c[0]])
   }
   return bots.map((b) => {
-    const home = have.get(b.name.toLowerCase()) ?? null
+    const o = botNamed(have, b.name)
+    const home = o?.home ?? null
     const mine = read(path.join(env.src, 'bots', b.folder, 'SOUL.md'))
     const theirs = home ? read(path.join(home, 'SOUL.md')) : null
-    const file = home ? botFile(home) : null
     return {
-      ...b, home, id: file?.id ?? null, agent: file?.agent ?? null, soul: theirs === null ? 'none' : theirs === mine ? 'factory' : 'other',
+      ...b, here: Boolean(o && !o.on), on: o?.on ?? '', home, id: o?.id ?? null, agent: o?.agent ?? null, soul: theirs === null ? 'none' : theirs === mine ? 'factory' : 'other',
       stations: byBot.get(b.name.toLowerCase()) ?? [], coordinator: b.folder === lead, job: jobOf(b)
     }
   })
@@ -410,50 +434,38 @@ export function soulPurpose(soul: string): string {
   return out.join(' ').slice(0, 600)
 }
 
-/** Every bot Orca has on this machine, for the Team view to pick from. A bot of the plugin's own team keeps that team's
- *  folder, role and purpose; any other takes its purpose from its SOUL.md. A name team.save would refuse is left out. */
-export function pickableBots(env: Env): BotState[] {
+/** Every bot Orca lists, for the Team view to pick from. A bot of the plugin's own team keeps that team's folder, role
+ *  and purpose; any other takes its purpose from its SOUL.md, or from the list when it lives elsewhere. A name team.save
+ *  would refuse is left out. */
+export async function pickableBots(env: Env, listed?: OrcaBot[] | null): Promise<BotState[]> {
+  const have = (listed === undefined ? await orcaBots(env) : listed) ?? []
   const factory = team(env)
   const found: TeamBot[] = []
-  for (const home of orcaBots(env).values()) {
-    let name: unknown
-    try {
-      name = JSON.parse(read(path.join(home, 'bot.json')) ?? '{}').name
-    } catch {
-      continue
-    }
-    if (typeof name !== 'string' || !name.trim() || name.length > 60 || /[\t\n\r]/.test(name)) continue
+  for (const { name } of have) {
+    if (!name.trim() || name.length > 60 || /[\t\n\r]/.test(name) || found.some((f) => f.name.toLowerCase() === name.toLowerCase())) continue
+    const o = botNamed(have, name)!
     const own = factory.find((b) => b.name.toLowerCase() === name.toLowerCase())
-    found.push(own ? { name, folder: own.folder, role: own.role, purpose: own.purpose } : { name, folder: slug(name), role: '', purpose: soulPurpose(read(path.join(home, 'SOUL.md')) ?? '') })
+    const purpose = () => (o.home ? soulPurpose(read(path.join(o.home, 'SOUL.md')) ?? '') : o.purpose.slice(0, 600))
+    found.push(own ? { name: o.name, folder: own.folder, role: own.role, purpose: own.purpose } : { name: o.name, folder: slug(o.name), role: '', purpose: purpose() })
   }
-  return botStates(env, undefined, found.sort((a, b) => a.name.localeCompare(b.name)))
+  return botStates(env, undefined, found.sort((a, b) => a.name.localeCompare(b.name)), undefined, have)
 }
 
-// A panel request may answer at most 1 MiB, and base64 adds a third.
-const AVATAR_MAX = 700_000
-
-/** The picture uploaded for a bot in Orca, as a data URL; the bot is found by name, as the picker does. null when it has
- *  none (Orca's own mascots are not files) or the file is too big to send to a panel. */
-export function orcaAvatar(env: Env, name: string): string | null {
-  const home = orcaBots(env).get(name.toLowerCase())
-  if (!home) return null
-  try {
-    if (!String(JSON.parse(read(path.join(home, 'bot.json')) ?? '{}').avatar ?? '').startsWith('upload:')) return null
-    for (const [ext, type] of [['png', 'png'], ['jpg', 'jpeg'], ['jpeg', 'jpeg'], ['webp', 'webp']]) {
-      const f = path.join(home, `avatar.${ext}`)
-      if (fs.existsSync(f) && fs.statSync(f).size <= AVATAR_MAX) return `data:image/${type};base64,${fs.readFileSync(f).toString('base64')}`
-    }
-  } catch {
-    /* unreadable: the plugin's avatar stands in */
-  }
-  return null
+/** Where the factory's bots live when that is not here; `block` when none of them is here, so this machine must not get a
+ *  scheduler of its own. */
+export function botsAway(bots: readonly BotState[]): { on: string; block: boolean } | null {
+  const away = bots.filter((b) => b.on)
+  return away.length ? { on: [...new Set(away.map((b) => b.on))].join(', '), block: !bots.some((b) => b.here) } : null
 }
 
 const q = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
 
 /** What to paste into any Orca bot's chat so it offers the missing bots as cards. */
-export function botPrompt(env: Env, names?: string[]): string {
-  const want = botStates(env).filter((b) => !b.home && (!names || names.includes(b.name)))
+export async function botPrompt(env: Env, names?: string[]): Promise<string> {
+  const listed = await orcaBots(env)
+  // Offering to create them all would double the ones there are.
+  if (!listed) throw Object.assign(new Error(NO_LIST), { code: 'failed' })
+  const want = (await botStates(env, undefined, undefined, undefined, listed)).filter((b) => !b.here && !b.on && (!names || names.includes(b.name)))
   if (!want.length) return ''
   const cmds = want.map((b) => `${env.orca} bot create --offer --name ${q(b.name)} --purpose ${q(b.purpose)}`)
   return [
@@ -464,10 +476,10 @@ export function botPrompt(env: Env, names?: string[]): string {
 }
 
 /** Copies the factory soul over each existing bot's SOUL.md (the old one kept once as SOUL.orig.md). */
-export function applySouls(env: Env): { applied: string[]; skipped: string[] } {
+export async function applySouls(env: Env): Promise<{ applied: string[]; skipped: string[] }> {
   const applied: string[] = []
   const skipped: string[] = []
-  for (const b of botStates(env)) {
+  for (const b of await botStates(env)) {
     if (!b.home) {
       skipped.push(b.name)
       continue
@@ -587,8 +599,10 @@ export type TeamView = {
   board: Board
   boardSaved: boolean
   bots: TeamMember[]
-  /** The bots Orca has on this machine, in the team or not. */
+  /** The bots Orca lists, here or elsewhere, in the team or not. */
   orcaBots: BotState[]
+  /** Why the bots could not be looked up, '' when they were. */
+  botsProblem: string
   /** Rows whose bot is not in the team (shown apart, so nothing goes missing). */
   orphans: (Station & { column: string })[]
   /** config.sh safety limits: shown, never edited here. */
@@ -652,7 +666,8 @@ export async function teamView(env: Env, repo: string): Promise<TeamView> {
   const local = st ? path.join(st, 'live', 'stations.tsv') : ''
   const rows = parseStations(table).map((r) => ({ ...r, column: columnOf(board, r.key, r.section) }))
   const names = board.bots.map((b) => b.name)
-  const states = botStates(env, repo, board.bots, table)
+  const listed = await orcaBots(env)
+  const states = await botStates(env, repo, board.bots, table, listed)
   return {
     repo: info,
     stages: STAGES,
@@ -660,7 +675,8 @@ export async function teamView(env: Env, repo: string): Promise<TeamView> {
     board,
     boardSaved: saved,
     bots: states.map((b) => ({ ...b, avatar: avatarOf(env, b.folder), rows: rows.filter((r) => r.bot.toLowerCase() === b.name.toLowerCase()) })),
-    orcaBots: pickableBots(env),
+    orcaBots: await pickableBots(env, listed),
+    botsProblem: listed ? '' : NO_LIST,
     orphans: rows.filter((r) => !names.some((n) => n.toLowerCase() === r.bot.toLowerCase())),
     limits: configValues((await fileText(repo, src, 'config.sh')) ?? '', SAFETY_KEYS),
     hash: hashText(table),

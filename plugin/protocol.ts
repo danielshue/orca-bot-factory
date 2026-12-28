@@ -8,6 +8,8 @@ export type Overview = {
   repo: RepoInfo | null
   lines: string[]
   bots: BotState[]
+  /** Set when the factory's bots live on another server or computer. */
+  away: { on: string; block: boolean } | null
   live: Live | null
   jobs: Job[]
   /** This plugin's version, whether the repository runs an older one, and whether it updates by itself. */
@@ -48,8 +50,8 @@ declare module 'orca' {
     'bot.models': { output: Record<string, ChatModel> }
     /** A "show this bot" another plugin left for the Team view (Bot Metrics' canvas), taken once. */
     'team.focus': { output: { repo: string; bot: string | null } | null }
-    /** The picture uploaded for one bot in Orca, when there is one. */
-    'bot.avatar': { input: { name: string }; output: { avatar: string | null } }
+    /** One bot's picture: from origin/<base> factory/avatars, else the upload in this machine's Orca. */
+    'bot.avatar': { input: { name: string; repo?: string; folder?: string }; output: { avatar: string | null } }
     /** Shows the Team panel (from the setup panel's button). */
     'team.open': { output: { opened: boolean; detail: string } }
   }

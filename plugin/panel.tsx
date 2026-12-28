@@ -242,14 +242,15 @@ function Configure() {
 }
 
 function soulWord(b: BotState): string {
-  if (!b.home) return 'not in Orca'
+  if (b.on) return `on ${b.on}`
+  if (!b.here) return 'not in Orca'
   return b.soul === 'factory' ? 'factory soul' : 'needs soul'
 }
 
 function Bots() {
   const v = read(view)
   const bots = v?.bots ?? []
-  const missing = bots.filter((b) => !b.home)
+  const missing = bots.filter((b) => !b.here && !b.on)
   const lead = bots.find((b) => b.coordinator)
   const noSoul = bots.filter((b) => b.home && b.soul !== 'factory')
   return (
@@ -318,6 +319,7 @@ function GoLive() {
   const installed = Boolean(info?.installed)
   const needPush = Boolean(info?.uncommitted || info?.notPushed)
   const on = Boolean(lv?.automation && lv.enabled)
+  const away = v?.away
   return (
     <Step n={6} title="Go live" state={!installed ? 'blocked' : on && !lv?.paused ? 'done' : needPush ? 'warn' : 'todo'}>
       {installed && needPush ? (
@@ -333,8 +335,13 @@ function GoLive() {
           { label: 'Last tick', value: lv.lastTick ?? '-' }
         ]} />
       ) : null}
+      {away ? (
+        <Callout tone="warning" title={`The factory's bots are on ${away.on}`}>
+          {away.block ? `Go live in that Orca: a scheduler here would be a second one.` : `Some of them live there. Go live on one machine only.`}
+        </Callout>
+      ) : null}
       <Row gap="sm">
-        <Button icon="rocket" disabled={!installed || needPush || read(busy)} onPress={() => start('golive')}>{lv?.automation ? 'Set up again' : 'Go live'}</Button>
+        <Button icon="rocket" disabled={!installed || needPush || read(busy) || Boolean(away?.block)} onPress={() => start('golive')}>{lv?.automation ? 'Set up again' : 'Go live'}</Button>
         {lv?.automation ? (
           <Button variant="outline" icon={lv.paused ? 'play' : 'pause'} onPress={async () => {
             const r = await call(() => plugin.request('live.pause', { repo: read(repo), paused: !lv.paused }))

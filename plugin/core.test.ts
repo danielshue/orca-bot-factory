@@ -61,28 +61,28 @@ test('finds the team in Orca, prompts for the missing bots and writes their soul
   const { env, repo, root } = makeMachine()
   try {
     await until(env, 'install', repo, 'dev')
-    const s = botStates(env, repo)
+    const s = (await botStates(env, repo))
     assert.equal(s.length, 9)
     const by = Object.fromEntries(s.map((b) => [b.name, b]))
     assert.equal(by.Dinesh.soul, 'other')
     assert.equal(by.Laurie.soul, 'factory')
-    assert.equal(by.Monica.home, null)
+    assert.deepEqual([by.Monica.here, by.Monica.on, by.Monica.home], [false, '', null])
     assert.ok(by.Dinesh.stations.includes('build-opus'))
     assert.deepEqual(s.filter((b) => b.coordinator).map((b) => b.name), ['Monica'])
     assert.match(by.Dinesh.job, /^Turns a ready issue into/)
     // A renamed coordinator (or a team.json from before the mark) is still the coordinator: its folder says so.
-    assert.equal(botStates(env, repo, [{ name: 'Mona', folder: 'monicai', role: '', purpose: 'Plans.' }])[0].coordinator, true)
+    assert.equal((await botStates(env, repo, [{ name: 'Mona', folder: 'monicai', role: '', purpose: 'Plans.' }]))[0].coordinator, true)
 
-    const prompt = botPrompt(env)
+    const prompt = (await botPrompt(env))
     assert.equal(prompt.split('\n').filter((l) => l.includes(' bot create --offer ')).length, 7)
     assert.ok(prompt.includes('--name "Big Head" --purpose "QA: uses the built change'))
     assert.ok(!prompt.includes('"Dinesh"'))
 
-    assert.deepEqual(applySouls(env).applied, ['Dinesh'])
+    assert.deepEqual((await applySouls(env)).applied, ['Dinesh'])
     const d = path.join(env.home, '.orca', 'bots', 'dinesh')
     assert.equal(fs.readFileSync(path.join(d, 'SOUL.orig.md'), 'utf8'), 'Builds things.\n')
     assert.equal(fs.readFileSync(path.join(d, 'SOUL.md'), 'utf8'), fs.readFileSync(path.join(SRC, 'bots', 'dinesh', 'SOUL.md'), 'utf8'))
-    assert.deepEqual(applySouls(env).applied, [])
+    assert.deepEqual((await applySouls(env)).applied, [])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -236,8 +236,8 @@ test('sets the model a bot chats on through the orca CLI, by id', async () => {
   const { env, root } = makeMachine()
   const calls = () => fs.readFileSync(path.join(root, 'botset.log'), 'utf8').trim().split('\n')
   try {
-    assert.equal(botStates(env).find((b) => b.name === 'Dinesh')!.agent, 'claude')
-    assert.equal(botStates(env).find((b) => b.name === 'Monica')!.agent, null)
+    assert.equal((await botStates(env)).find((b) => b.name === 'Dinesh')!.agent, 'claude')
+    assert.equal((await botStates(env)).find((b) => b.name === 'Monica')!.agent, null)
     const r = await setBotModel(env, 'DINESH', ' opus ', '')
     assert.deepEqual([r.id, r.model, r.effort], ['dinesh', 'opus', 'high'])
     await setBotModel(env, 'Dinesh', '', 'high')

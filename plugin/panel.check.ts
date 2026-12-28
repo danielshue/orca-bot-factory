@@ -4,7 +4,7 @@ import { defineCheck } from 'orca/testing'
 
 const team = ['Monica', 'Richard', 'Gavin', 'Erlich', 'Dinesh', 'Gilfoyle', 'Big Head', 'Laurie', 'Jared']
 const bots = team.map((name, i) => ({
-  name, folder: name.toLowerCase(), role: name, purpose: 'p', job: 'What this bot does.', coordinator: i === 0, home: i % 3 ? `/h/${name}` : null, id: i % 3 ? name.toLowerCase() : null, agent: i % 3 ? 'claude' : null,
+  name, folder: name.toLowerCase(), role: name, purpose: 'p', job: 'What this bot does.', coordinator: i === 0, here: Boolean(i % 3), on: '', home: i % 3 ? `/h/${name}` : null, id: i % 3 ? name.toLowerCase() : null, agent: i % 3 ? 'claude' : null,
   soul: (i % 3 ? (i % 2 ? 'factory' : 'other') : 'none') as 'factory' | 'other' | 'none', stations: i === 4 ? ['build-opus', 'build-sonnet'] : []
 }))
 const checks = [
@@ -22,7 +22,7 @@ export default defineCheck({
     requests: {
       'repos.list': () => ({ repos: [{ name: 'app', path: repo.path }] }),
       'checks.get': () => ({ checks }),
-      'overview.get': () => ({ repo: null, lines: ['dev'], bots, live: null, jobs: [], update })
+      'overview.get': () => ({ repo: null, lines: ['dev'], bots, away: null, live: null, jobs: [], update })
     }
   },
   installed: {
@@ -30,7 +30,7 @@ export default defineCheck({
     requests: {
       'repos.list': () => ({ repos: [{ name: 'app', path: repo.path }] }),
       'checks.get': () => ({ checks }),
-      'overview.get': () => ({ repo, lines: ['dev'], bots, live: { automation: null, enabled: false, paused: false, lastTick: null }, jobs: [], update }),
+      'overview.get': () => ({ repo, lines: ['dev'], bots, live: { automation: null, enabled: false, paused: false, lastTick: null }, jobs: [], away: { on: 'orca-serve-01', block: true }, update }),
       'file.get': () => ({ text: 'FACTORY_REPO="you/app"\nFACTORY_TZ="Asia/Ho_Chi_Minh"\nFACTORY_CHAT_LANGUAGE="English"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'you/app', pending: null, ignored: [], blocked: '' }, hash: 'h' })
     }
   },
@@ -39,7 +39,7 @@ export default defineCheck({
     requests: {
       'repos.list': () => ({ repos: [{ name: 'app', path: repo.path }] }),
       'checks.get': () => ({ checks }),
-      'overview.get': () => ({ repo: { ...repo, running: '0.5.0', missing: [], uncommitted: false, notPushed: false }, lines: ['dev'], bots, live, jobs: [], update: { ...update, ready: true } }),
+      'overview.get': () => ({ repo: { ...repo, running: '0.5.0', missing: [], uncommitted: false, notPushed: false }, lines: ['dev'], bots, away: null, live, jobs: [], update: { ...update, ready: true } }),
       'file.get': () => ({ text: 'FACTORY_REPO="you/app"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'you/app', pending: null, ignored: [], blocked: '' }, hash: 'h' })
     }
   }

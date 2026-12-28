@@ -8,8 +8,9 @@ import * as path from 'node:path'
 
 export const PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin', process.env.PATH ?? ''].join(':')
 export const BRANCH_PREFIX = 'bot-factory/settings-'
-/** All a settings branch may change. */
-const FILES = ['factory/config.sh', 'factory/stations.tsv', 'factory/team.json']
+/** A kind of branch saves go to: its name's start, and all it may change. */
+export type Kind = { prefix: string; allows: (file: string) => boolean }
+const SETTINGS: Kind = { prefix: BRANCH_PREFIX, allows: (f) => ['factory/config.sh', 'factory/stations.tsv', 'factory/team.json'].includes(f) }
 const HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'pre-merge-commit', 'pre-push']
 const WORK = 'bot-factory-save-'
 /** A ref in this clone for each settings branch it pushed, at the commit it pushed. */
@@ -84,19 +85,19 @@ type Branch = Pr & { branch: string }
 
 /** The branches earlier saves may be added to, newest first: those of open pull requests, then pushed ones that never
  *  had a pull request (opening it failed). */
-async function candidates(gh: string, repo: string, slug: string, base: string): Promise<Branch[]> {
+async function candidates(gh: string, repo: string, slug: string, base: string, prefix: string): Promise<Branch[]> {
   const ask = async (args: string[]) => {
     const r = await exec(gh, ['pr', 'list', '--repo', slug, ...args], repo)
     if (r.code) throw new Error(`could not ask GitHub for pull requests (gh): ${why(r)}`)
     return JSON.parse(r.out) as { number: number; url: string; headRefName: string; isCrossRepository: boolean }[]
   }
-  const ours = (b: string) => b.startsWith(BRANCH_PREFIX) && /^[\w./-]+$/.test(b)
+  const ours = (b: string) => b.startsWith(prefix) && /^[\w./-]+$/.test(b)
   const open = (await ask(['--base', base, '--state', 'open', '--limit', '100', '--json', 'number,url,headRefName,isCrossRepository']))
     // Only this repository's own branches: a fork's branch of the same name is not ours.
     .filter((p) => !p.isCrossRepository && ours(p.headRefName))
     .sort((a, b) => b.number - a.number)
     .map((p) => ({ number: p.number, url: p.url, branch: p.headRefName }))
-  const remote = await git(repo, ['ls-remote', '--heads', 'origin', `refs/heads/${BRANCH_PREFIX}*`], MINUTE)
+  const remote = await git(repo, ['ls-remote', '--heads', 'origin', `refs/heads/${prefix}*`], MINUTE)
   if (remote.code) throw new Error(`could not list the branches of origin: ${why(remote)}`)
   const loose = remote.out
     .split('\n')
@@ -114,9 +115,9 @@ async function candidates(gh: string, repo: string, slug: string, base: string):
 
 const named = (p: Branch) => (p.number ? `pull request #${p.number}` : `branch ${p.branch}`)
 
-/** The base with a settings branch merged in, as a tree; null on a conflict. Only the three files can differ, so they are
- *  merged one by one (this works with any git, unlike `merge-tree --write-tree`). */
-async function mergedTree(repo: string, baseSha: string, head: string): Promise<string | null> {
+/** The base with a branch merged in, as a tree; null on a conflict. The files the branch changes are merged one by one
+ *  (this works with any git, unlike `merge-tree --write-tree`). */
+async function mergedTree(repo: string, baseSha: string, head: string, files: string[]): Promise<string | null> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-factory-view-'))
   const index = { GIT_INDEX_FILE: path.join(tmp, 'index') }
   try {
@@ -126,7 +127,7 @@ async function mergedTree(repo: string, baseSha: string, head: string): Promise<
       return r.code ? '' : r.out.trim()
     }
     if ((await git(repo, ['read-tree', baseSha], undefined, index)).code) return null
-    for (const f of FILES) {
+    for (const f of files) {
       const [o, a, b] = [await id(old, f), await id(baseSha, f), await id(head, f)]
       if (a === b || o === b) continue
       let take = b
@@ -150,7 +151,7 @@ async function mergedTree(repo: string, baseSha: string, head: string): Promise<
 }
 
 /** Fetches origin and says what the factory files are now. Commits are pinned here: a later fetch changes nothing. */
-export async function source(gh: string, repo: string, base: string, slug: string): Promise<Source> {
+export async function source(gh: string, repo: string, base: string, slug: string, kind: Kind = SETTINGS): Promise<Source> {
   const src: Source = { kind: 'repo', rev: '', baseSha: '', base, slug, pending: null, ignored: [], blocked: '' }
   const fetched = await fetchBranch(repo, base)
   if (fetched.code) src.blocked = `could not fetch origin/${base}, so this may be out of date: ${why(fetched)}`
@@ -160,7 +161,7 @@ export async function source(gh: string, repo: string, base: string, slug: strin
     // Not on origin at all: the checkout is the only copy. A failed fetch is no reason to think so.
     return fetched.code ? src : { ...src, kind: 'checkout', rev: '' }
   try {
-    for (const c of await candidates(gh, repo, slug, base)) {
+    for (const c of await candidates(gh, repo, slug, base, kind.prefix)) {
       // Saving to a branch runs hooks and installs packages on its files, and puts its changes forward as the owner's:
       // only one this clone pushed, still as it pushed it.
       const mine = await git(repo, ['rev-parse', '-q', '--verify', PUSHED + c.branch])
@@ -176,13 +177,13 @@ export async function source(gh: string, repo: string, base: string, slug: strin
       }
       const changed = await git(repo, ['diff', '--name-only', '--no-renames', '-z', `${src.baseSha}...${head}`])
       const names = changed.out.split('\0').filter(Boolean)
-      if (changed.code || !names.every((f) => FILES.includes(f))) {
+      if (changed.code || !names.every(kind.allows)) {
         src.ignored.push(`${named(c)} (it also changes other files)`)
         continue
       }
       if (!names.length) continue
       src.pending = { ...c, head }
-      const tree = await mergedTree(repo, src.baseSha, head)
+      const tree = await mergedTree(repo, src.baseSha, head, names)
       if (!tree) return { ...src, blocked: `${named(c)} conflicts with ${base}: resolve or ${c.number ? 'close' : 'delete'} it on GitHub, then reload` }
       return { ...src, rev: tree }
     }
@@ -264,7 +265,16 @@ async function dropStale(repo: string): Promise<void> {
 
 /** Commits `files` (path in the repository → text) and puts them in a pull request against the base branch. The work
  *  happens in a temporary worktree; commit and push run with the repository's own settings, signing and hooks. */
-export async function proposeFiles(gh: string, repo: string, src: Source, files: Record<string, string>, title: string, limitsOf: Limits): Promise<Saved> {
+export async function proposeFiles(
+  gh: string,
+  repo: string,
+  src: Source,
+  /** Path in the repository → what it holds, null to remove it. */
+  files: Record<string, string | Buffer | null>,
+  title: string,
+  limitsOf: Limits,
+  prefix = BRANCH_PREFIX
+): Promise<Saved> {
   if (src.blocked) return { ok: false, problem: src.blocked }
   await dropStale(repo)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${WORK}${process.pid}-`))
@@ -284,17 +294,27 @@ export async function proposeFiles(gh: string, repo: string, src: Source, files:
       if (again) return no(again)
     }
     const root = fs.realpathSync(wt)
-    for (const [rel, text] of Object.entries(files)) {
+    for (const [rel, data] of Object.entries(files)) {
       const f = path.join(root, rel)
+      let near = path.dirname(f)
+      while (!fs.existsSync(near)) near = path.dirname(near)
       // A link committed in the repository must not send the write elsewhere.
-      if (fs.realpathSync(path.dirname(f)) !== path.dirname(f) || fs.lstatSync(f, { throwIfNoEntry: false })?.isSymbolicLink()) return no(`${rel} is reached through a link; not written`)
-      fs.writeFileSync(f, text)
+      if (fs.realpathSync(near) !== near || fs.lstatSync(f, { throwIfNoEntry: false })?.isSymbolicLink()) return no(`${rel} is reached through a link; not written`)
+      if (data === null) fs.rmSync(f, { force: true })
+      else {
+        fs.mkdirSync(path.dirname(f), { recursive: true })
+        fs.writeFileSync(f, data)
+      }
     }
-    const staged = await git(wt, ['add', '-f', '--', ...Object.keys(files)])
+    const staged = await git(wt, ['add', '-f', '-A', '--', ...Object.keys(files)])
     if (staged.code) return fail('could not stage the change', staged)
-    if (!(await git(wt, ['diff', '--cached', '--quiet'])).code) return no('nothing changed')
-    const commit = await git(wt, ['commit', '-q', '-m', title], 10 * MINUTE)
-    if (commit.code) return fail('could not commit (commit signing or a commit hook failed on this machine)', commit)
+    const changed = (await git(wt, ['diff', '--cached', '--quiet'])).code !== 0
+    // A pushed branch whose pull request failed to open needs only that.
+    if (!changed && !(src.pending && !src.pending.number)) return no('nothing changed')
+    if (changed) {
+      const commit = await git(wt, ['commit', '-q', '-m', title], 10 * MINUTE)
+      if (commit.code) return fail('could not commit (commit signing or a commit hook failed on this machine)', commit)
+    }
     // The pull request speaks for the whole branch, not for this save: compare what it will hold with the base.
     const config = async (c: string) => (await git(wt, ['cat-file', 'blob', `${c}:factory/config.sh`])).out
     const base = await config(src.baseSha)
@@ -312,7 +332,7 @@ export async function proposeFiles(gh: string, repo: string, src: Source, files:
       }
     }
     const warn = limits.length ? ` Safety limits changed, check them in the pull request: ${limits.map((l) => l.slice(2)).join('; ')}.` : ''
-    const branch = src.pending?.branch ?? `${BRANCH_PREFIX}${new Date().toISOString().replace(/\D/g, '').slice(0, 17)}`
+    const branch = src.pending?.branch ?? `${prefix}${new Date().toISOString().replace(/\D/g, '').slice(0, 17)}`
     // A push hook may run the repository's whole check first.
     const push = await git(wt, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], 60 * MINUTE)
     if (push.code) return fail(`could not push ${branch} (origin refused it, or a push hook failed)`, push)
