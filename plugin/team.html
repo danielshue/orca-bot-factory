@@ -617,15 +617,18 @@
   function pickField() {
     const free = pickable()
     if (!free.length) return ''
-    return field('Pick from Orca', `<select id="b-pick"><option value="">Choose an existing bot…</option>${free.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('')}</select>`, 'Sets the name, and fills an empty role, purpose and folder.')
+    return field('Pick from Orca', `<select id="b-pick"><option value="">Choose an existing bot…</option>${free.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('')}</select>`, 'Sets the name, and fills role, purpose and folder unless you wrote them. A purpose may come from the bot\'s SOUL.md; Save writes it into factory/team.json, which is committed to the repository.')
   }
   // The pick renames this entry (its stations move with it); what the owner already wrote stays.
+  const filled = new WeakMap() // bot entry -> what its last pick wrote, so the next pick replaces that
   function pickBot(b, o) {
-    const ownFolder = !b.folder || b.folder === slugOf(b.name)
+    const was = filled.get(b) || {}
+    const open = (k) => !b[k].trim() || b[k] === was[k]
+    const take = { folder: open('folder') || b.folder === slugOf(b.name), role: open('role'), purpose: open('purpose') }
     renameBot(b, o.name)
-    if (ownFolder) b.folder = o.folder
-    if (!b.role.trim()) b.role = o.role
-    if (!b.purpose.trim()) b.purpose = o.purpose
+    const now = {}
+    for (const k of Object.keys(take)) if (take[k]) b[k] = now[k] = o[k]
+    filled.set(b, now)
     S.focus = o.name
   }
   function botDrawer(bi) {
