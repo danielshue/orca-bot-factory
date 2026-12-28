@@ -21,11 +21,22 @@ export type Env = {
   src: string
 }
 
+/** The Orca CLI: $ORCA, else where the app installs it. On Linux it is `orca-ide`: a bare `orca` there is the GNOME
+ *  screen reader (/usr/bin/orca), so it is never used; $ORCA_CLI_COMMAND (set in Orca's sessions) covers other places. */
+export function findOrca(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, exists: (f: string) => boolean = fs.existsSync, home = os.homedir()): string {
+  if (env.ORCA) return env.ORCA
+  const linux = platform === 'linux'
+  const places = linux
+    ? ['/opt/Orca/resources/bin/orca-ide', path.join(home, '.local', 'bin', 'orca-ide')]
+    : ['/Applications/Orca.app/Contents/Resources/bin/orca']
+  const session = linux && env.ORCA_CLI_COMMAND && path.isAbsolute(env.ORCA_CLI_COMMAND) ? [env.ORCA_CLI_COMMAND] : []
+  return [...places, ...session].find(exists) ?? (linux ? 'orca-ide' : 'orca')
+}
+
 export function defaultEnv(): Env {
-  const app = '/Applications/Orca.app/Contents/Resources/bin/orca'
   return {
     home: process.env.BOT_FACTORY_HOME || os.homedir(),
-    orca: process.env.ORCA || (fs.existsSync(app) ? app : 'orca'),
+    orca: findOrca(),
     src: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
   }
 }
@@ -134,7 +145,15 @@ export const updateReady = (info: RepoInfo, version: string) => info.ok && info.
 
 export type Check = { id: string; label: string; ok: boolean; detail: string; fix?: string; optional?: boolean }
 
+/** How to get what a check misses, in this platform's terms. */
+export function checkFixes(platform: NodeJS.Platform = process.platform): Record<'gh' | 'jq' | 'git' | 'python3' | 'orca', string> {
+  return platform === 'linux'
+    ? { gh: 'sudo apt install gh (or your package manager)', jq: 'sudo apt install jq', git: 'sudo apt install git', python3: 'sudo apt install python3', orca: 'Keep Orca running; the CLI is /opt/Orca/resources/bin/orca-ide (or set ORCA to it)' }
+    : { gh: 'brew install gh', jq: 'brew install jq', git: 'xcode-select --install', python3: 'xcode-select --install', orca: 'Keep Orca open; the CLI is in Orca.app/Contents/Resources/bin' }
+}
+
 export async function checks(env: Env): Promise<Check[]> {
+  const fix = checkFixes()
   const has = async (cmd: string, args: string[]) => run(cmd, args)
   const [gh, auth, jq, git, py, orca, claude, codex] = await Promise.all([
     has('gh', ['--version']),
@@ -148,12 +167,12 @@ export async function checks(env: Env): Promise<Check[]> {
   ])
   const first = (s: string) => s.split('\n')[0].slice(0, 120)
   return [
-    { id: 'gh', label: 'GitHub CLI', ok: !gh.code, detail: gh.code ? 'not found' : first(gh.out), fix: 'brew install gh' },
+    { id: 'gh', label: 'GitHub CLI', ok: !gh.code, detail: gh.code ? 'not found' : first(gh.out), fix: fix.gh },
     { id: 'gh-auth', label: 'GitHub sign-in', ok: !auth.code, detail: auth.code ? 'not signed in' : 'signed in', fix: 'gh auth login, then gh auth refresh -s project' },
-    { id: 'jq', label: 'jq', ok: !jq.code, detail: jq.code ? 'not found' : first(jq.out), fix: 'brew install jq' },
-    { id: 'git', label: 'git', ok: !git.code, detail: git.code ? 'not found' : first(git.out), fix: 'xcode-select --install' },
-    { id: 'python3', label: 'Python 3', ok: !py.code, detail: py.code ? 'not found' : first(py.out), fix: 'xcode-select --install' },
-    { id: 'orca', label: 'Orca CLI', ok: !orca.code, detail: orca.code ? 'cannot reach Orca' : env.orca, fix: 'Keep Orca open; the CLI is in Orca.app/Contents/Resources/bin' },
+    { id: 'jq', label: 'jq', ok: !jq.code, detail: jq.code ? 'not found' : first(jq.out), fix: fix.jq },
+    { id: 'git', label: 'git', ok: !git.code, detail: git.code ? 'not found' : first(git.out), fix: fix.git },
+    { id: 'python3', label: 'Python 3', ok: !py.code, detail: py.code ? 'not found' : first(py.out), fix: fix.python3 },
+    { id: 'orca', label: 'Orca CLI', ok: !orca.code, detail: orca.code ? 'cannot reach Orca' : env.orca, fix: fix.orca },
     { id: 'claude', label: 'Claude Code', ok: !claude.code, detail: claude.code ? 'not found' : first(claude.out), fix: 'Install Claude Code and sign in', optional: true },
     { id: 'codex', label: 'Codex', ok: !codex.code, detail: codex.code ? 'not found (remove codex: models from stations.tsv)' : first(codex.out), optional: true }
   ]
