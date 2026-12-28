@@ -4,7 +4,7 @@ import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
 import {
   applyLive, applySouls, botPrompt, botStates, changeStation, FOCUS_FILE, live, liveTable, openPanel, readFactoryFile, repoInfo, saveTeam, setBotModel, setPaused, startJob,
-  stateDir, stationProblems, takeFocus, teamView, writeFactoryFile, type Env, type Job
+  soulPurpose, stateDir, stationProblems, takeFocus, teamView, writeFactoryFile, type Env, type Job
 } from './core'
 import { git, makeMachine, SRC } from './fixture'
 
@@ -264,6 +264,25 @@ test('sets the model a bot chats on through the orca CLI, by id', async () => {
     await assert.rejects(setBotModel(env, 'Dinesh', 'opus', 'huge'), /not one of/)
     await assert.rejects(setBotModel(env, 'Monica', 'opus', ''), /no bot named Monica/)
     assert.equal(calls().length, 3)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('offers every Orca bot to the Team view, with what it is for', async () => {
+  const { env, repo, root } = makeMachine()
+  try {
+    await until(env, 'install', repo, 'dev')
+    const v = await teamView(env, repo)
+    assert.deepEqual(v.orcaBots.map((b) => [b.name, b.id]), [['Dinesh', 'dinesh'], ['Helper', 'helper'], ['Laurie', 'laurie']])
+    const by = Object.fromEntries(v.orcaBots.map((b) => [b.name, b]))
+    // A bot of the plugin's team keeps its folder and role; any other is described by its soul.
+    assert.deepEqual([by.Helper.folder, by.Helper.role, by.Helper.purpose], ['helper', '', 'Not a factory bot.'])
+    const own = v.bots.find((b) => b.name === 'Laurie')!
+    assert.deepEqual([by.Laurie.folder, by.Laurie.role, by.Laurie.purpose], [own.folder, own.role, own.purpose])
+    assert.equal(soulPurpose('---\na: b\n---\n# Title\n\nFirst line,\nsecond line.\n\n## Purpose\nLater.\n'), 'First line, second line.')
+    assert.equal(soulPurpose('# Title\nNo blank line.\n'), 'No blank line.')
+    assert.equal(soulPurpose(''), '')
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
