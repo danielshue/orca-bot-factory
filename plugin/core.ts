@@ -467,6 +467,8 @@ export function botsAway(bots: readonly BotState[], unreachable: readonly string
   return away.length ? { on: [...new Set(away.map((b) => b.on))].join(', '), block: !bots.some((b) => b.here && !b.on), unreachable: false } : null
 }
 
+export const NO_LIST_GO_LIVE = `${NO_LIST}: a scheduler here could be a second one. Go live once Orca answers`
+
 export const unsure = (servers: string) => `Could not reach ${servers}: a bot that seems missing may live there`
 
 const q = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`

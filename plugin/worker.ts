@@ -6,7 +6,7 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  applySouls, botPrompt, botsAway, botStates, changeStation, orcaBots, unsure, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
+  applySouls, botPrompt, botsAway, botStates, changeStation, orcaBots, unsure, NO_LIST_GO_LIVE, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
   saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, saveFactoryFile, teamView, updateReady, type ChatModel, type Editable, type Env, type Job, type JobKind, type Outcome
 } from './core'
 import { botAvatar, syncAvatars } from './avatars'
@@ -206,7 +206,7 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
       repo: info,
       lines: lines(env),
       bots,
-      away: botsAway(bots, listed?.unreachable),
+      away: listed ? botsAway(bots, listed.unreachable) : { on: '', block: true, unreachable: false, unlisted: true },
       live: info?.installed ? await live(env, repo) : null,
       jobs: [...jobs.values()].filter((j) => j.repo === repo).slice(-6)
     }
@@ -248,7 +248,9 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     if (kind === 'golive' && (info.uncommitted || info.notPushed)) throw bad('commit and push factory/ first')
     if (kind === 'golive') {
       const listed = await orcaBots(env)
-      const away = botsAway(await botStates(env, undefined, undefined, undefined, listed), listed?.unreachable)
+      // Without the list, where the factory's bots live is not known.
+      if (!listed) throw bad(NO_LIST_GO_LIVE)
+      const away = botsAway(await botStates(env, undefined, undefined, undefined, listed), listed.unreachable)
       if (away?.block) throw bad(away.unreachable ? unsure(away.on) : `the factory's bots are on ${away.on}: go live there, a scheduler here would be a second one`)
     }
     return begin(repo, kind, line)
