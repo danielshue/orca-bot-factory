@@ -299,7 +299,11 @@
     if (!c.length) return `<span class="m" style="--mc:var(--red)">${esc(r.chain)}</span>`
     return c.map(chip).join('<span class="ar">→</span>') + (r.effort && r.effort !== '-' ? `<span class="eff">${esc(r.effort)}</span>` : '')
   }
-  function state(name) { return S.view.bots.find((b) => b.name.toLowerCase() === String(name).toLowerCase()) }
+  function state(name) {
+    const is = (b) => b.name.toLowerCase() === String(name).toLowerCase()
+    // A bot picked in the draft is not in the saved team yet: Orca's list knows it.
+    return S.view.bots.find(is) || (S.view.orcaBots || []).find(is)
+  }
   // The bot the owner talks to, by its soul's folder: a rename in the draft keeps the mark.
   const isLead = (b) => S.view.bots.some((x) => x.coordinator && x.folder === b.folder)
   const jobOf = (b) => { const t = b.purpose.trim().replace(/^[^:.]{1,40}:\s*/, ''); return t.charAt(0).toUpperCase() + t.slice(1) }
@@ -608,6 +612,22 @@
     // The user may have moved to another drawer, or be typing in it, while Orca answered.
     if (S.panel && S.panel.kind === 'bot' && state(S.d.board.bots[S.panel.i].name) === st) drawer()
   }
+  // Orca's bots that the team does not have yet: the owner picks one instead of typing its name.
+  const pickable = () => (S.view.orcaBots || []).filter((o) => !S.d.board.bots.some((b) => b.name.toLowerCase() === o.name.toLowerCase()))
+  function pickField() {
+    const free = pickable()
+    if (!free.length) return ''
+    return field('Pick from Orca', `<select id="b-pick"><option value="">Choose an existing bot…</option>${free.map((o) => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('')}</select>`, 'Sets the name, and fills an empty role, purpose and folder.')
+  }
+  // The pick renames this entry (its stations move with it); what the owner already wrote stays.
+  function pickBot(b, o) {
+    const ownFolder = !b.folder || b.folder === slugOf(b.name)
+    renameBot(b, o.name)
+    if (ownFolder) b.folder = o.folder
+    if (!b.role.trim()) b.role = o.role
+    if (!b.purpose.trim()) b.purpose = o.purpose
+    S.focus = o.name
+  }
   function botDrawer(bi) {
     const b = S.d.board.bots[bi]
     const n = S.d.rows.filter((r) => r.bot.toLowerCase() === b.name.toLowerCase()).length
@@ -615,6 +635,7 @@
     const st = state(b.name)
     return `<header>${face(b.name)}<div style="flex:1;min-width:0"><b>${esc(b.name || 'New bot')}</b><div class="mu" style="font-size:11.5px">${n} station${n === 1 ? '' : 's'}${st && st.home ? ' · in Orca' : ' · not in Orca yet'}</div></div><button class="btn sm" data-act="close">Close</button></header>
       <div class="body">
+        ${pickField()}
         ${field('Name', txt('b-name', b.name), 'The Orca bot that runs its stations has exactly this name. Renaming here moves its stations with it; rename the bot in Orca too.')}
         ${field('Role', txt('b-role', b.role))}
         ${field('Purpose', `<textarea id="b-purpose">${esc(b.purpose)}</textarea>`, 'What the bot is for; the setup panel uses it when it offers to create the bot in Orca.')}
@@ -828,6 +849,10 @@
       }
       else return
       return render()
+    }
+    if (p.kind === 'bot' && t.id === 'b-pick') {
+      const o = pickable().find((x) => x.name === t.value)
+      if (o) { pickBot(S.d.board.bots[p.i], o); render() }
     }
   })
   document.addEventListener('input', (ev) => {

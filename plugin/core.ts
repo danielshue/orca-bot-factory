@@ -310,6 +310,36 @@ export function botStates(env: Env, repo?: string, bots: TeamBot[] = team(env)):
   })
 }
 
+/** The first paragraph of a SOUL.md, headings and front matter left out: what Orca says a bot is for. */
+export function soulPurpose(soul: string): string {
+  const out: string[] = []
+  for (const l of soul.replace(/^---\r?\n[\s\S]*?\n---\r?\n/, '').split('\n')) {
+    const t = l.trim()
+    if (t && !t.startsWith('#')) out.push(t)
+    else if (out.length) break
+  }
+  return out.join(' ').slice(0, 600)
+}
+
+/** Every bot Orca has on this machine, for the Team view to pick from. A bot of the plugin's own team keeps that team's
+ *  folder, role and purpose; any other takes its purpose from its SOUL.md. A name team.save would refuse is left out. */
+export function pickableBots(env: Env): BotState[] {
+  const factory = team(env)
+  const found: TeamBot[] = []
+  for (const home of orcaBots(env).values()) {
+    let name: unknown
+    try {
+      name = JSON.parse(read(path.join(home, 'bot.json')) ?? '{}').name
+    } catch {
+      continue
+    }
+    if (typeof name !== 'string' || !name.trim() || name.length > 60 || /[\t\n\r]/.test(name)) continue
+    const own = factory.find((b) => b.name.toLowerCase() === name.toLowerCase())
+    found.push(own ? { name, folder: own.folder, role: own.role, purpose: own.purpose } : { name, folder: slug(name), role: '', purpose: soulPurpose(read(path.join(home, 'SOUL.md')) ?? '') })
+  }
+  return botStates(env, undefined, found.sort((a, b) => a.name.localeCompare(b.name)))
+}
+
 const q = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
 
 /** What to paste into any Orca bot's chat so it offers the missing bots as cards. */
@@ -454,6 +484,8 @@ export type TeamView = {
   board: Board
   boardSaved: boolean
   bots: TeamMember[]
+  /** The bots Orca has on this machine, in the team or not. */
+  orcaBots: BotState[]
   /** Rows whose bot is not in the team (shown apart, so nothing goes missing). */
   orphans: (Station & { column: string })[]
   /** config.sh safety limits: shown, never edited here. */
@@ -531,6 +563,7 @@ export async function teamView(env: Env, repo: string): Promise<TeamView> {
     board,
     boardSaved: saved,
     bots: states.map((b) => ({ ...b, avatar: avatarOf(env, b.folder), rows: rows.filter((r) => r.bot.toLowerCase() === b.name.toLowerCase()) })),
+    orcaBots: pickableBots(env),
     orphans: rows.filter((r) => !names.some((n) => n.toLowerCase() === r.bot.toLowerCase())),
     limits: configValues(readFactoryFile(repo, 'config.sh') ?? '', SAFETY_KEYS),
     hash: hashText(table),
