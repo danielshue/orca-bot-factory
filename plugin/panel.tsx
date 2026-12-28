@@ -20,8 +20,6 @@ const problems = atom<string[]>([])
 const saved = atom('')
 const hash = atom('')
 const from = atom('')
-const prompt = atom('')
-const souls = atom('')
 const error = atom('')
 const busy = atom(false)
 const teamNote = atom('')
@@ -57,8 +55,6 @@ async function loadFile(name: Editable): Promise<void> {
 
 async function choose(path: string): Promise<void> {
   set(repo, path)
-  set(prompt, '')
-  set(souls, '')
   await refresh()
   await loadFile(read(tab))
 }
@@ -241,10 +237,9 @@ function Configure() {
   )
 }
 
-function soulWord(b: BotState): string {
+function whereWord(b: BotState): string {
   if (b.on) return b.here ? `here and on ${b.on}` : `on ${b.on}`
-  if (!b.here) return 'not in Orca'
-  return b.soul === 'factory' ? 'factory soul' : 'needs soul'
+  return b.here ? 'in Orca' : 'not in Orca'
 }
 
 function Bots() {
@@ -252,9 +247,8 @@ function Bots() {
   const bots = v?.bots ?? []
   const missing = bots.filter((b) => !b.here && !b.on)
   const lead = bots.find((b) => b.coordinator)
-  const noSoul = bots.filter((b) => b.home && b.soul !== 'factory')
   return (
-    <Step n={4} title="The bot team" state={!missing.length && !noSoul.length && bots.length ? 'done' : 'todo'}>
+    <Step n={4} title="The bot team" state={!missing.length && bots.length ? 'done' : 'todo'}>
       <Table
         label="Bots"
         maxHeight="md"
@@ -264,33 +258,19 @@ function Bots() {
           { key: 'state', label: 'State', width: 'sm' },
           { key: 'stations', label: 'Stations' }
         ]}
-        rows={bots.map((b) => ({ key: b.name, cells: { name: b.coordinator ? `${b.name} (coordinator)` : b.name, role: [b.role, b.job].filter(Boolean).join(': '), state: soulWord(b), stations: b.stations.join(', ') || '-' } }))}
+        rows={bots.map((b) => ({ key: b.name, cells: { name: b.coordinator ? `${b.name} (coordinator)` : b.name, role: [b.role, b.job].filter(Boolean).join(': '), state: whereWord(b), stations: b.stations.join(', ') || '-' } }))}
       />
       {lead ? <Text size="sm">{`You only need to talk to ${lead.name}, the coordinator, who gets the work to the other bots. Open any other bot's chat to check its work or ask for a change.`}</Text> : null}
       {missing.length ? (
-        <Stack gap="xs">
-          <Text size="sm">
-            Orca lets only you create bots. Copy this into any bot's chat: it offers {missing.length} card{missing.length > 1 ? 's' : ''}, and you press Create bot on each.
-          </Text>
-          <Row>
-            <Button size="sm" variant="outline" icon="bot" onPress={() => call(() => plugin.request('bots.prompt')).then((r) => r && set(prompt, r.prompt))}>Show the prompt</Button>
-          </Row>
-          {read(prompt) ? <CodeView code={read(prompt)} language="text" wrap maxHeight="md" label="Prompt for a bot chat" /> : null}
-        </Stack>
+        <Text size="sm">{`Not in Orca: ${missing.map((b) => b.name).join(', ')}. A bot is made in Orca itself; the factory only uses the ones Orca has.`}</Text>
       ) : null}
       <Row gap="sm">
-        <Button size="sm" icon="file-text" disabled={!noSoul.length} onPress={async () => {
-          const r = await call(() => plugin.request('bots.applySouls'))
-          if (r) set(souls, r.applied.length ? `Wrote the factory soul for ${r.applied.join(', ')} (old ones kept as SOUL.orig.md).` : 'Nothing to change.')
-          await refresh()
-        }}>Apply souls</Button>
-        <Button size="sm" variant="ghost" icon="refresh" onPress={refresh}>I created them</Button>
+        <Button size="sm" variant="ghost" icon="refresh" onPress={refresh}>Check again</Button>
         <Button size="sm" variant="outline" icon="blocks" disabled={!v?.repo?.installed} onPress={async () => {
           const r = await call(() => plugin.request('team.open'))
           set(teamNote, r && !r.opened ? r.detail : '')
         }}>Open the Team view</Button>
       </Row>
-      {read(souls) ? <Text size="sm" tone="success">{read(souls)}</Text> : null}
       {read(teamNote) ? <Text size="sm" tone="warning">{read(teamNote)}</Text> : null}
       <Text muted size="xs">The Team view shows every bot by stage, with each station's schedule and models, and changes one station at a time after showing the diff.</Text>
     </Step>

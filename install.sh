@@ -95,6 +95,6 @@ Next:
   1. Edit factory/config.sh and factory/stations.tsv (bots, models, schedule).
   2. bash factory/tests/<name>-test.sh   # every test should print PASS
   3. factory/bin/setup-github.sh         # labels (and, for the dev line, the board and digest issue)
-  4. Create the bots in Orca and copy their souls from bots/ (docs/INSTALL.md, step 4)
+  4. Make the bots in Orca (docs/INSTALL.md, step 4)
   5. Commit factory/, then factory/bin/setup-bots.sh   # one Nhịp automation, every 5 minutes
 EOF

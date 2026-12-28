@@ -89,17 +89,13 @@ so you create them once.
 | Laurie | Ship, release, digest, medic, pipeline improver | `bots/laurie` |
 | Jared | Dev ↔ marketing liaison | `bots/jared` |
 
-1. Create each bot in Orca with exactly that name. You can ask any Orca bot to "create a bot named
-   Dinesh for building code"; it shows a card, and the bot exists once you press **Create bot**.
-2. `orca bot list` shows where each one lives. Copy its soul over the one Orca wrote, and add its
-   avatar if you like:
-
-   ```sh
-   cp ~/orca-bot-factory/bots/dinesh/SOUL.md ~/.orca/bots/dinesh/SOUL.md
-   ```
-
-   The bot names and Monica's folder (`monicai`) must match what `orca bot list` shows. Other
-   factory scripts and the station table refer to bots by name.
+1. Make each bot in Orca with exactly that name (ask any Orca bot to "create a bot named Dinesh for
+   building code"; it shows a card, and the bot exists once you press **Create bot**). A bot is defined
+   in Orca: `bots/<name>/SOUL.md` here is a soul you may start from there, and the factory never writes
+   a bot's files.
+2. `orca bot list` shows where each one lives. The bot names and Monica's folder (`monicai`) must match
+   it: factory scripts and the station table refer to bots by name. To run other bots, pick them in the
+   Team view.
 3. For each bot that runs on Claude, copy [`bots/claude-settings.json`](../bots/claude-settings.json)
    to `<bot home>/.claude/settings.json` and edit it. Every model call of a run starts by loading the
    bot's plugins, MCP tools, skills, CLAUDE.md files and memory, and then re-reads all of it on every
