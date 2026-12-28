@@ -2,9 +2,10 @@
 // one station's schedule, model chain, effort or precheck, and the line diff shown before saving. Pure functions:
 // core.ts reads and writes the file.
 
-/** Model labels the scheduler knows (tick.sh): `codex` runs on Codex, `omp` on OMP (an Anthropic API key, e.g.
+/** Model labels the scheduler knows (tick.sh): `cursor` runs on Cursor (no effort flag; only engines that have it),
+ *  `codex` runs on Codex, `omp` on OMP (an Anthropic API key, e.g.
  *  `omp:anthropic/claude-opus-5-5`), every other label on Claude Code. */
-export const MODEL_LABELS = ['opus', 'sonnet', 'haiku', 'fable', 'codex', 'omp'] as const
+export const MODEL_LABELS = ['opus', 'sonnet', 'haiku', 'fable', 'codex', 'omp', 'cursor'] as const
 /** Efforts `orca automations create --effort` takes; `-` for a script station. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 /** Where a station works, left to right, then the scheduled jobs beside the line. */

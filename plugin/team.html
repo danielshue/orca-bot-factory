@@ -40,6 +40,7 @@
   .pill i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
   .pill.warn { color: var(--org); border-color: color-mix(in srgb, var(--org) 40%, transparent); }
   .pill.ok { color: var(--grn); border-color: color-mix(in srgb, var(--grn) 40%, transparent); }
+  .toast a { color: inherit; }
   .pill.bad { color: var(--red); border-color: color-mix(in srgb, var(--red) 40%, transparent); }
   .scroll { flex: 1; overflow: auto; padding: 14px 16px 24px; }
   .msg { padding: 28px; text-align: center; color: var(--mu); }
@@ -185,21 +186,23 @@
 <script>
   // Bot Factory's Team view. Talks only to this plugin's worker: repos.list, team.get, team.save, team.focus, bot.models, bot.setModel, bot.avatar.
   // The board is an editor: bots (rows), columns (the workflow's stages) and stations (tiles) are changed in a draft here,
-  // then Save shows the change to factory/stations.tsv and factory/team.json, writes both, and hands the table to the
-  // running scheduler, which uses it from its next tick.
+  // then Save shows the change to factory/stations.tsv and factory/team.json and proposes it in a pull request;
+  // it applies once that is merged.
   const $ = (id) => document.getElementById(id)
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
   const COLV = { vio: 'var(--vio)', blu: 'var(--blu)', yel: 'var(--yel)', grn: 'var(--grn)', tea: 'var(--tea)', org: 'var(--org)', pnk: 'var(--pnk)', red: 'var(--red)' }
-  const MODELC = { opus: 'var(--org)', sonnet: 'var(--blu)', haiku: 'var(--tea)', fable: 'var(--pnk)', codex: 'var(--grn)', omp: 'var(--vio)', script: 'var(--mu)' }
-  const MODELN = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable', codex: 'GPT', omp: 'OMP', script: 'script' }
+  const MODELC = { opus: 'var(--org)', sonnet: 'var(--blu)', haiku: 'var(--tea)', fable: 'var(--pnk)', codex: 'var(--grn)', omp: 'var(--vio)', cursor: 'var(--yel)', script: 'var(--mu)' }
+  const MODELN = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku', fable: 'Fable', codex: 'GPT', omp: 'OMP', cursor: 'Cursor', script: 'script' }
   // The agent a chain link runs on (tick.sh): codex on Codex, omp on OMP (an Anthropic API key, billed per token and never
   // limited), every other label on Claude Code (the Claude account, which stops at its 5-hour/weekly limit).
-  const AGENTS = [['claude', 'Claude Code'], ['omp', 'OMP'], ['codex', 'Codex']]
+  const AGENTS = [['claude', 'Claude Code'], ['omp', 'OMP'], ['codex', 'Codex'], ['cursor', 'Cursor']]
   const AGENTN = Object.fromEntries(AGENTS)
+  // Not every factory engine runs Cursor: it is offered where the table already uses it.
+  const agents = () => AGENTS.filter(([id]) => id !== 'cursor' || S.d.rows.some((r) => /(^|,)cursor:/.test(r.chain)))
   const TIERS = ['opus', 'sonnet', 'haiku', 'fable']
   // OMP needs a full model id: the newest of each tier, used when a Claude link moves to OMP and no station names one yet.
   const OMP_IDS = { opus: 'anthropic/claude-opus-5-5', sonnet: 'anthropic/claude-sonnet-5-5', haiku: 'anthropic/claude-haiku-5-5', fable: 'anthropic/claude-fable-5-2' }
-  const agentOf = (label) => (label === 'codex' || label === 'omp' ? label : 'claude')
+  const agentOf = (label) => (['codex', 'omp', 'cursor'].includes(label) ? label : 'claude')
   function tierOf(l) {
     if (TIERS.includes(l.label)) return l.label
     const m = /(opus|sonnet|haiku|fable)/.exec(String(l.model))
@@ -360,9 +363,12 @@
     if (!v) return ''
     const r = v.repo
     const out = []
-    const lv = v.live || { active: false, note: '' }
-    out.push(`<span class="pill ${lv.active ? 'ok' : 'warn'}" title="${esc(lv.note)}"><i></i>${lv.active ? 'bots run this table' : 'bots do not run this table yet'}</span>`)
-    if (r.uncommitted || r.notPushed) out.push(`<span class="pill warn" title="Commit factory/ and merge it to keep the change in main"><i></i>${r.uncommitted ? 'edits not committed' : 'not on origin/' + esc(r.base || 'main') + ' yet'}</span>`)
+    const s = v.source
+    if (s.kind === 'checkout') out.push(`<span class="pill warn" title="Commit and push factory/"><i></i>not on origin/${esc(s.base)} yet: your checkout</span>`)
+    else if (s.pending) out.push(`<span class="pill warn" title="${esc(s.pending.url)}"><i></i>includes pull request #${esc(s.pending.number)}, not merged yet</span>`)
+    else out.push(`<span class="pill ok" title="What the scheduler runs"><i></i>from origin/${esc(s.base)}</span>`)
+    if (s.blocked) out.push(`<span class="pill bad" title="${esc(s.blocked)}"><i></i>cannot save: ${esc(s.blocked.slice(0, 90))}</span>`)
+    if (v.localOverride) out.push(`<span class="pill warn" title="${esc(`An earlier save left a copy in ${v.localOverride}. The scheduler runs it until the base branch's table changes; delete the folder to run the base branch now.`)}"><i></i>an old local override is running</span>`)
     if (v.problems.length) out.push(`<span class="pill bad" title="${esc(v.problems.join('\n'))}"><i></i>${v.problems.length} problem${v.problems.length > 1 ? 's' : ''} in stations.tsv</span>`)
     return out.join(' ')
   }
@@ -464,6 +470,9 @@
     return `<section class="sec"><header>Safety limits <span>read-only here: only the owner changes them, in factory/config.sh</span></header><div class="lim">${ro.map((l) => `<div><b>${esc(l.key)}</b><span>${esc(l.value)}</span></div>`).join('')}</div></section>`
   }
 
+  // A note, its pull request's address as a link.
+  const linked = (t) => esc(t).replace(/https:\/\/[^\s<]+/g, (u) => `<a href="${u}" target="_blank" rel="noreferrer">${u}</a>`)
+
   function render(keepDrawer) {
     const sel = $('repo')
     const opts = S.repos.slice()
@@ -472,7 +481,7 @@
     $('pills').innerHTML = pills()
     const v = S.view
     let html = S.err ? `<div class="err">${esc(S.err)}</div>` : ''
-    if (S.toast) html += `<div class="toast${S.toast.warn ? ' warn' : ''}">${esc(S.toast.text)}</div>`
+    if (S.toast) html += `<div class="toast${S.toast.warn ? ' warn' : ''}">${linked(S.toast.text)}</div>`
     if (!v) {
       html += `<div class="msg"><b>No factory to show yet</b>Pick a repository where Bot Factory installed factory/ (the Bot Factory panel, step 2).</div>`
       $('main').innerHTML = html
@@ -503,7 +512,7 @@
     const b = $('savebar')
     if (!dirty()) { b.classList.remove('on'); b.innerHTML = ''; return }
     const n = changes()
-    b.innerHTML = `<b>●</b><span>${n} unsaved change${n === 1 ? '' : 's'}</span><span class="note">Nothing is written until you save. Save checks it, shows the change, writes factory/ and the bots run it from the next tick.</span><span class="sp"></span>
+    b.innerHTML = `<b>●</b><span>${n} unsaved change${n === 1 ? '' : 's'}</span><span class="note">Nothing is written until you save. Save checks it, shows the change and opens a pull request; it applies after you merge it.</span><span class="sp"></span>
       <button class="btn" data-act="discard">Discard</button><button class="btn pri" data-act="review">Review &amp; save</button>`
     b.classList.add('on')
   }
@@ -521,6 +530,7 @@
     const t = tierOf(l)
     if (agent === 'codex') return { label: 'codex', model: usual('codex') === 'codex' ? 'gpt-6.3-astra' : usual('codex') }
     if (agent === 'claude') return { label: t, model: usual(t) }
+    if (agent === 'cursor') return { label: 'cursor', model: usual('cursor') === 'cursor' ? 'auto' : usual('cursor') }
     const seen = S.d.rows.flatMap((r) => chainOf(r.chain)).find((x) => x.label === 'omp' && tierOf(x) === t)
     return { label: 'omp', model: seen ? seen.model : OMP_IDS[t] }
   }
@@ -533,11 +543,11 @@
     const c = chainOf(r.chain)
     if (!c.length || agentOf(c[0].label) === agent) return
     let first
-    if (agent === 'codex') {
-      const j = c.findIndex((l) => l.label === 'codex')
-      first = j >= 0 ? c.splice(j, 1)[0] : onAgent(c[0], 'codex')
+    if (agent === 'codex' || agent === 'cursor') {
+      const j = c.findIndex((l) => l.label === agent)
+      first = j >= 0 ? c.splice(j, 1)[0] : onAgent(c[0], agent)
     } else {
-      const i = c.findIndex((l) => l.label !== 'codex')
+      const i = c.findIndex((l) => l.label !== 'codex' && l.label !== 'cursor')
       const base = i >= 0 ? c[i] : c[0]
       const j = c.findIndex((l) => agentOf(l.label) === agent && tierOf(l) === tierOf(base))
       first = j >= 0 ? c.splice(j, 1)[0] : onAgent(c.splice(i >= 0 ? i : 0, i >= 0 ? 1 : 0)[0] || base, agent)
@@ -555,9 +565,9 @@
   // stations have no single default yet ('mixed' or none). A choice the stations already carry is shown as it is.
   const agentSeg = (cur, act) => {
     const on = cur === '' || cur === 'mixed' ? AGENTS[0][0] : cur
-    return `<div class="seg">${AGENTS.map(([id, n], i) => `<button data-act="${act}" data-v="${id}" class="${on === id ? 'on' : ''}" title="${i ? '' : 'Recommended: runs on the Claude subscription, no per-token bill'}">${n}${i ? '' : ' <small>(recommended)</small>'}</button>`).join('')}</div>`
+    return `<div class="seg">${agents().map(([id, n], i) => `<button data-act="${act}" data-v="${id}" class="${on === id ? 'on' : ''}" title="${i ? '' : 'Recommended: runs on the Claude subscription, no per-token bill'}">${n}${i ? '' : ' <small>(recommended)</small>'}</button>`).join('')}</div>`
   }
-  const AGENT_HINT = 'The first model runs; when it hits a limit the next one does. Claude Code stops at the Claude account\'s 5-hour/weekly limit, Codex at its own. OMP runs Claude on your Anthropic API key (~/.omp/.env), billed per token and never limited, so models after an OMP link do not run.'
+  const AGENT_HINT = 'The first model runs; when it hits a limit the next one does. Claude Code stops at the Claude account\'s 5-hour/weekly limit, Codex and Cursor at their own (Cursor takes no effort). OMP runs Claude on your Anthropic API key (~/.omp/.env), billed per token and never limited, so models after an OMP link do not run.'
   function cronHint(c) {
     const f = fires(c)
     if (!f) return 'not a 5-field cron schedule'
@@ -584,9 +594,9 @@
         ${script ? '' : field('Default agent', agentSeg(defaultAgentOf([r]), 'stAgent'), 'Which agent runs this station first: a fallback on that agent moves to the front, else the first model moves to it.')}
         ${script ? '' : field('Models, in order of preference', chain.map((l, k) => {
             const ag = agentOf(l.label)
-            const tier = ag === 'codex' ? '' : `<select data-act="tier" data-k="${k}" title="Model">${TIERS.map((x) => `<option value="${x}" ${x === tierOf(l) ? 'selected' : ''}>${MODELN[x]}</option>`).join('')}</select>`
+            const tier = ag === 'codex' || ag === 'cursor' ? '' : `<select data-act="tier" data-k="${k}" title="Model">${TIERS.map((x) => `<option value="${x}" ${x === tierOf(l) ? 'selected' : ''}>${MODELN[x]}</option>`).join('')}</select>`
             return `<div class="link"><span class="no">${k + 1}</span>
-            <select data-act="agent" data-k="${k}" title="Agent">${AGENTS.map(([id, n]) => `<option value="${id}" ${id === ag ? 'selected' : ''}>${n}</option>`).join('')}</select>
+            <select data-act="agent" data-k="${k}" title="Agent">${agents().map(([id, n]) => `<option value="${id}" ${id === ag ? 'selected' : ''}>${n}</option>`).join('')}</select>
             ${tier}<input type="text" data-act="model" data-k="${k}" value="${esc(l.model)}" spellcheck="false" placeholder="model id"${tier ? '' : ' class="solo"'}>
             <span class="ops"><button class="btn sm" data-act="up" data-k="${k}" ${k ? '' : 'disabled'} title="Prefer it">↑</button><button class="btn sm" data-act="rmLink" data-k="${k}" ${chain.length > 1 ? '' : 'disabled'} title="Remove">✕</button></span></div>`
           }).join('') +
@@ -693,9 +703,9 @@
         ${res && res.problems.length ? `<div><h4>Fix these first</h4><div class="probs">${esc(res.problems.join('\n'))}</div></div>` : ''}
         ${res && res.diff.length ? `<div><h4>factory/stations.tsv</h4>${diffHtml(res.diff)}</div>` : ''}
         ${res && res.boardDiff.length ? `<div><h4>factory/team.json</h4>${diffHtml(res.boardDiff)}</div>` : ''}
-        ${ok ? `<div class="note">Save writes these files and hands the table to the scheduler: the bots run it from the next tick (within 5 minutes). Commit factory/ and merge it to keep it in main.</div>` : ''}
+        ${ok ? `<div class="note">Save commits these files to a branch and opens a pull request (or adds to the open one). Nothing changes for the bots until you merge it.</div>` : ''}
       </div>
-      <footer>${ok ? `<button class="btn pri" data-act="apply" ${busy ? 'disabled' : ''}>${busy ? 'Saving…' : 'Save and apply now'}</button>` : ''}<button class="btn" data-act="close">Keep editing</button>${res && res.conflict ? '<button class="btn" data-act="reloadNow">Reload (drops the draft)</button>' : ''}</footer>`
+      <footer>${ok ? `<button class="btn pri" data-act="apply" ${busy ? 'disabled' : ''}>${busy ? 'Saving…' : 'Save as pull request'}</button>` : ''}<button class="btn" data-act="close">Keep editing</button>${res && res.conflict ? '<button class="btn" data-act="reloadNow">Reload (drops the draft)</button>' : ''}</footer>`
   }
   function drawer() {
     const d = $('drawer')
@@ -747,13 +757,18 @@
     drawer()
     let res
     try {
-      res = await call('team.save', { repo: S.repo, rows: S.d.rows, board: S.d.board, hash: S.view.hash, boardHash: S.view.boardHash, apply: !!apply }, 60000)
+      res = await call('team.save', { repo: S.repo, rows: S.d.rows, board: S.d.board, hash: S.view.hash, boardHash: S.view.boardHash, apply: !!apply }, 120000)
+      // The repository's hooks can outlast a panel request: the worker goes on, and is asked.
+      while (res.running) {
+        await new Promise((done) => setTimeout(done, 3000))
+        const st = await call('save.status', { id: res.running }, 15000)
+        if (st.done) res = { diff: [], boardDiff: [], ...st.result }
+      }
     } catch (x) {
       res = { ok: false, problems: [errText(x)], diff: [], boardDiff: [] }
     }
     if (apply && res.ok) {
-      const lv = res.live || { active: false, note: '' }
-      S.toast = { text: lv.active ? `Saved and applied: the bots run the new table from the next tick (within 5 minutes). ${lv.note}.` : `Saved to factory/, but the bots do not run it yet: ${lv.note}.`, warn: !lv.active }
+      S.toast = { text: res.note || 'Saved.', warn: !res.pr }
       await load(S.repo, true)
       return
     }
@@ -837,7 +852,7 @@
       if (a === 'up' && k > 0) { [chain[k - 1], chain[k]] = [chain[k], chain[k - 1]]; return put() }
       if (a === 'rmLink') { chain.splice(k, 1); return put() }
       if (a === 'addLink') {
-        const label = S.view.labels.find((x) => !chain.some((l) => l.label === x)) || 'opus'
+        const label = S.view.labels.find((x) => agents().some(([id]) => id === agentOf(x)) && !chain.some((l) => l.label === x)) || 'opus'
         chain.push(agentOf(label) === 'claude' ? { label, model: usual(label) } : onAgent(chain[0] || { label: 'opus', model: 'opus' }, label))
         return put()
       }

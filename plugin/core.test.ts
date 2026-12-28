@@ -3,10 +3,11 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
 import {
-  applyLive, applySouls, botPrompt, botStates, changeStation, FOCUS_FILE, live, liveTable, openPanel, readFactoryFile, repoInfo, saveTeam, setBotModel, setPaused, startJob,
-  soulPurpose, stateDir, stationProblems, takeFocus, teamView, writeFactoryFile, type Env, type Job
+  applySouls, botPrompt, botStates, changeStation, FOCUS_FILE, live, openPanel, readFactoryFile, repoInfo, saveTeam, setBotModel, saveFactoryFile, setPaused, startJob,
+  soulPurpose, stateDir, stationProblems, takeFocus, teamView, type Env, type Job
 } from './core'
 import { git, makeMachine, SRC } from './fixture'
+import { hashText } from './team'
 
 const until = (env: Env, kind: Parameters<typeof startJob>[1], repo: string, line?: string) =>
   new Promise<Job>((resolve) => startJob(env, kind, repo, (j) => j.done && resolve(j), line))
@@ -45,10 +46,11 @@ test('checks and saves the station table', async () => {
     assert.deepEqual(stationProblems(table, repo), [])
     const broken = table + 'oops\tDinesh\tBuild\n'
     assert.ok(stationProblems(broken)[0].includes('3 columns'))
-    assert.deepEqual(writeFactoryFile(repo, 'stations.tsv', broken).ok, false)
+    // factory/ is not on origin yet: the checkout is the only copy, and is what a save writes.
+    assert.deepEqual((await saveFactoryFile(env, repo, 'stations.tsv', broken, hashText(table))).ok, false)
     assert.equal(readFactoryFile(repo, 'stations.tsv'), table)
     const edited = table.replace(/^(build-opus\t[^\t]*\t[^\t]*\t[^\t]*\t[^\t]*\t)[^\t]*/m, '$10 9 * * *')
-    assert.deepEqual(writeFactoryFile(repo, 'stations.tsv', edited), { ok: true, problems: [] })
+    assert.equal((await saveFactoryFile(env, repo, 'stations.tsv', edited, hashText(table))).ok, true)
     assert.ok(readFactoryFile(repo, 'stations.tsv')!.includes('0 9 * * *'))
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
@@ -134,24 +136,20 @@ test('builds the Team view and saves one station only after checking it', async 
 
     // The Configure step's save now also checks bot names and model labels.
     const renamed = after.replace('\tGilfoyle\tCheck (large)', '\tGilfoyl\tCheck (large)')
-    assert.match(writeFactoryFile(repo, 'stations.tsv', renamed, v.bots.map((b) => b.name)).problems.join('\n'), /bot Gilfoyl is not in the team/)
+    assert.match((await saveFactoryFile(env, repo, 'stations.tsv', renamed, ok.hash)).problems.join('\n'), /bot Gilfoyl is not in the team/)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('edits the whole board: bots, columns and stations, saved together and handed to the scheduler at once', async () => {
+test('edits the whole board: bots, columns and stations, saved together', async () => {
   const { env, repo, root } = makeMachine()
   try {
     await until(env, 'install', repo, 'dev')
-    // factory/ on origin/main, as after Go live.
-    git(repo, 'add', 'factory')
-    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'factory')
-    git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
     const v = await teamView(env, repo)
     assert.equal(v.boardSaved, false)
     assert.deepEqual(v.columns.map((c) => c.name), ['Plan', 'Build', 'Check', 'Ship', 'Ops'])
-    assert.equal(v.live.active, true)
+    assert.equal(v.source.kind, 'checkout')
     assert.equal(v.boardHash, '')
     const all = v.bots.flatMap((b) => b.rows).concat(v.orphans).sort((a, b) => a.line - b.line)
     const rows = all.map((s) => ({ orig: s.key, key: s.key, bot: s.bot, name: s.name, chain: s.chainText, effort: s.effort, cron: s.cron, grace: s.grace, precheck: s.precheck, section: s.section, task: s.task }))
@@ -200,12 +198,6 @@ test('edits the whole board: bots, columns and stations, saved together and hand
     assert.equal(tj.columns[3].name, 'Release')
     assert.ok(tj.bots.some((b: { name: string }) => b.name === 'Erin'))
 
-    // The scheduler gets it at once: a copy beside the git state, over main's table.
-    const live = path.join((await stateDir(repo))!, 'live')
-    assert.equal(fs.readFileSync(path.join(live, 'stations.tsv'), 'utf8'), after)
-    assert.equal(fs.readFileSync(path.join(live, 'stations.base'), 'utf8').trim(), git(repo, 'rev-parse', 'origin/main:factory/stations.tsv'))
-    assert.equal(saved.live?.active, true)
-
     const v2 = await teamView(env, repo)
     assert.equal(v2.boardSaved, true)
     assert.equal(v2.bots.find((b) => b.name === 'Erin')!.rows[0].column, 'growth')
@@ -214,13 +206,6 @@ test('edits the whole board: bots, columns and stations, saved together and hand
     // A stale read is refused.
     assert.equal((await saveTeam(env, repo, { rows: next, board, hash: v.hash, boardHash: v.boardHash }, true)).conflict, true)
 
-    // Once main has the same table, the copy goes.
-    git(repo, 'add', 'factory')
-    git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'team')
-    git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
-    assert.equal((await applyLive(repo)).active, true)
-    assert.equal(fs.existsSync(live), false)
-    assert.match((await liveTable(repo)).note, /same as origin\/main/)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
