@@ -31,7 +31,7 @@ export default defineCheck({
       'repos.list': () => ({ repos: [{ name: 'app', path: repo.path }] }),
       'checks.get': () => ({ checks }),
       'overview.get': () => ({ repo, lines: ['dev'], bots, live: { automation: null, enabled: false, paused: false, lastTick: null }, jobs: [], update }),
-      'file.get': () => ({ text: 'FACTORY_REPO="you/app"\nFACTORY_TZ="Asia/Ho_Chi_Minh"\nFACTORY_CHAT_LANGUAGE="English"\n' })
+      'file.get': () => ({ text: 'FACTORY_REPO="you/app"\nFACTORY_TZ="Asia/Ho_Chi_Minh"\nFACTORY_CHAT_LANGUAGE="English"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'you/app', pending: null, ignored: [], blocked: '' }, hash: 'h' })
     }
   },
   'update ready': {
@@ -40,7 +40,7 @@ export default defineCheck({
       'repos.list': () => ({ repos: [{ name: 'app', path: repo.path }] }),
       'checks.get': () => ({ checks }),
       'overview.get': () => ({ repo: { ...repo, running: '0.5.0', missing: [], uncommitted: false, notPushed: false }, lines: ['dev'], bots, live, jobs: [], update: { ...update, ready: true } }),
-      'file.get': () => ({ text: 'FACTORY_REPO="you/app"\n' })
+      'file.get': () => ({ text: 'FACTORY_REPO="you/app"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'you/app', pending: null, ignored: [], blocked: '' }, hash: 'h' })
     }
   }
 })

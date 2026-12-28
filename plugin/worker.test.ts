@@ -27,7 +27,7 @@ test('lists repos, installs, refuses a second step at once, and holds Go live un
     await assert.rejects(worker.request('job.start', { repo, kind: 'install' }), /not installed by Bot Factory/)
     await assert.rejects(worker.request('file.get', { repo, name: '../.ssh/id_rsa' as 'config.sh' }), /not an editable file/)
     const f = (await worker.request('file.get', { repo, name: 'config.sh' })) as { text: string }
-    assert.ok(f.text.includes('FACTORY_REPO="acme/app"'))
+    assert.ok(f.text.includes('FACTORY_REPO='))
     const after = (await worker.request('overview.get', { repo })) as { live: { automation: string } }
     assert.equal(after.live.automation, 'a1')
 

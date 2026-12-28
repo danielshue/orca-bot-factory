@@ -6,6 +6,7 @@ import {
 } from 'orca'
 import type { BotState, Check, Editable, Job, JobKind } from './core'
 import type { Overview } from './protocol'
+import type { Source } from './repo'
 
 const repo = atom('repo', '', { persist: 'plugin' })
 const line = atom('line', 'dev', { persist: 'plugin' })
@@ -17,6 +18,8 @@ const text = atom<string | null>(null)
 const dirty = atom(false)
 const problems = atom<string[]>([])
 const saved = atom('')
+const hash = atom('')
+const from = atom('')
 const prompt = atom('')
 const souls = atom('')
 const error = atom('')
@@ -47,6 +50,8 @@ async function loadFile(name: Editable): Promise<void> {
   if (!r || !read(view)?.repo?.installed) return set(text, null)
   const f = await call(() => plugin.request('file.get', { repo: r, name }))
   set(text, f?.text ?? null)
+  set(hash, f?.hash ?? '')
+  set(from, f ? sourceWords(f.source) : '')
   set(dirty, false)
 }
 
@@ -66,10 +71,31 @@ async function start(kind: JobKind): Promise<void> {
 }
 
 async function save(): Promise<void> {
-  const r = await call(() => plugin.request('file.save', { repo: read(repo), name: read(tab), text: read(text) ?? '' }))
+  set(saved, '')
+  set(busy, true)
+  let r = await call(() => plugin.request('file.save', { repo: read(repo), name: read(tab), text: read(text) ?? '', hash: read(hash) }))
+  while (r?.running) {
+    const id = r.running
+    set(saved, 'Saving: the repository\'s checks are running…')
+    await new Promise((done) => setTimeout(done, 3000))
+    const s = await call(() => plugin.request('save.status', { id }))
+    if (!s) r = undefined
+    else if (s.done) r = s.result
+  }
+  set(busy, false)
+  set(saved, '')
   if (!r) return
   set(problems, r.problems)
-  if (r.ok) (set(dirty, false), set(saved, `Saved ${read(tab)}.`))
+  if (!r.ok) return
+  set(dirty, false)
+  set(hash, r.hash ?? '')
+  set(saved, r.note ?? 'Saved.')
+}
+
+function sourceWords(s: Source): string {
+  if (s.blocked) return `Cannot save: ${s.blocked}`
+  if (s.kind === 'checkout') return `factory/ is not on origin/${s.base} yet: this is your checkout's copy.`
+  return s.pending ? `From origin/${s.base} with ${s.pending.number ? `the open pull request #${s.pending.number}` : `the pushed branch ${s.pending.branch}, which has no pull request yet`} (${s.pending.url}). Save adds to it.` : `From origin/${s.base}. Save opens a pull request; it applies after you merge it.`
 }
 
 export function setup(ctx: PanelContext): void {
@@ -198,12 +224,13 @@ function Configure() {
           <Textarea label={`${read(tab)} contents`} labelHidden rows={14} value={t ?? ''} onChange={(x) => (set(text, x), set(dirty, true), set(saved, ''))} />
           {read(problems).length ? <Callout tone="danger" title="Not saved">{read(problems).join('\n')}</Callout> : null}
           <Row gap="sm">
-            <Button size="sm" icon="check" disabled={!read(dirty)} onPress={save}>Save</Button>
+            <Button size="sm" icon="check" disabled={!read(dirty) || read(busy)} onPress={save}>Save</Button>
             <Button size="sm" variant="outline" icon="play" disabled={read(busy) || read(dirty)} onPress={() => start('tests')}>Run tests</Button>
-            {read(saved) ? <Text tone="success" size="sm">{read(saved)}</Text> : null}
           </Row>
+          {read(saved) ? <Text tone="success" size="sm">{read(saved)}</Text> : null}
+          {read(from) ? <Text muted size="xs">{read(from)}</Text> : null}
           <Text muted size="xs">
-            config.sh: time zone, chat language, shared build folder. stations.tsv: one row per station, tab separated: which bot, which models in order, the schedule. Without Codex, remove the codex: models.
+            config.sh: time zone, chat language, shared build folder. stations.tsv: one row per station, tab separated: which bot, which models in order, the schedule. Without Codex, remove the codex: models. Run tests runs your checkout.
           </Text>
           <JobOut kind="tests" />
         </Stack>

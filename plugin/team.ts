@@ -2,9 +2,10 @@
 // one station's schedule, model chain, effort or precheck, and the line diff shown before saving. Pure functions:
 // core.ts reads and writes the file.
 
-/** Model labels the scheduler knows (tick.sh): `codex` runs on Codex, `omp` on OMP (an Anthropic API key, e.g.
+/** Model labels the scheduler knows (tick.sh): `cursor` runs on Cursor (no effort flag; only engines that have it),
+ *  `codex` runs on Codex, `omp` on OMP (an Anthropic API key, e.g.
  *  `omp:anthropic/claude-opus-5-5`), every other label on Claude Code. */
-export const MODEL_LABELS = ['opus', 'sonnet', 'haiku', 'fable', 'codex', 'omp'] as const
+export const MODEL_LABELS = ['opus', 'sonnet', 'haiku', 'fable', 'codex', 'omp', 'cursor'] as const
 /** Efforts `orca automations create --effort` takes; `-` for a script station. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 /** Where a station works, left to right, then the scheduled jobs beside the line. */
@@ -159,16 +160,71 @@ export function hashText(text: string): string {
 /** The safety limits of config.sh the Team view shows but never edits (only the owner changes them, by hand). */
 export const SAFETY_KEYS = ['FACTORY_MAX_ROUNDS', 'FACTORY_PROTECTED_PATHS', 'FACTORY_WIP_PRS', 'FACTORY_WIP_OPUS', 'FACTORY_WIP_SONNET', 'FACTORY_TZ'] as const
 
-/** `KEY="value"` / `KEY=value` / `KEY="${KEY:-value}"` lines of config.sh, for the keys asked. */
+/** config.sh as its statements, comments dropped: a value in quotes, parentheses or braces, continued with `\` or fed by a
+ *  here-document stays one statement, however many lines it takes. An unclosed one runs to the end. */
+function statements(text: string): string[] {
+  const out: string[] = []
+  const docs: string[] = []
+  let now = ''
+  let quote = ''
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === '\\' && quote !== "'") now += c + (text[++i] ?? '')
+    else if (quote) {
+      now += c
+      // `$(…)` inside double quotes has quotes of its own.
+      if (c === quote) quote = ''
+    } else if (c === '"' || c === "'" || c === '`') now += quote = c
+    else if (c === '#' && /(^|[\s;&|(])$/.test(now)) while (i + 1 < text.length && text[i + 1] !== '\n') i++
+    else if (c === '<' && text[i + 1] === '<' && text[i + 2] !== '<' && text[i - 1] !== '<') {
+      const m = /^<<-?[ \t]*\\?(["']?)([\w.-]+)\1/.exec(text.slice(i))
+      if (m) docs.push(m[2])
+      now += m ? m[0] : c
+      i += m ? m[0].length - 1 : 0
+    } else if (c !== '\n') {
+      depth = Math.max(0, depth + (c === '(' || c === '{' ? 1 : c === ')' || c === '}' ? -1 : 0))
+      now += c
+    } else {
+      // The bodies of here-documents follow the line that names them.
+      while (docs.length && i < text.length) {
+        const end = text.indexOf('\n', i + 1)
+        const l = text.slice(i + 1, end < 0 ? text.length : end)
+        now += '\n' + l
+        i = end < 0 ? text.length : end
+        if (l.trim() === docs[0]) docs.shift()
+      }
+      if (depth) now += '\n'
+      else {
+        out.push(now.trim())
+        now = ''
+      }
+    }
+  }
+  out.push(now.trim())
+  return out.filter(Boolean)
+}
+
+/** The statements of config.sh that set or unset a key, in order, each with all its lines. */
+export function settingLines(text: string, key: string): string[] {
+  const sets = new RegExp(`(^|[^\\w$])${key}\\+?=|\\$\\{${key}:?=|\\b(unset|read|mapfile|printf\\s+-v)\\b[\\s\\S]*\\b${key}\\b`)
+  return statements(text).filter((s) => sets.test(s))
+}
+
+/** The value the shell ends up with for the keys asked: the last assignment wins, `export KEY=` included, and
+ *  `KEY="${KEY:-value}"` keeps a value set above it. */
 export function configValues(text: string, keys: readonly string[]): { key: string; value: string }[] {
   const out: { key: string; value: string }[] = []
   for (const k of keys) {
-    const m = new RegExp(`^${k}=("[^"]*"|\\S*)`, 'm').exec(text)
-    if (!m) continue
-    let v = m[1].replace(/^"|"$/g, '')
-    const d = /^\$\{[A-Z_]+:-(.*)\}$/.exec(v)
-    if (d) v = d[1]
-    out.push({ key: k, value: v })
+    const assign = new RegExp(`(?:^|[;&|({]|\\bthen\\b|\\bdo\\b|\\belse\\b|\\b(?:export|readonly|declare|typeset|local)\\b[^;&|]*?\\s)\\s*${k}=("[^"]*"|'[^']*'|[^\\s;&|)}]*)|\\$\\{(${k}:?=[^}]*)\\}`, 'g')
+    let value: string | undefined
+    for (const l of settingLines(text, k))
+      for (const m of l.replace(/\\\n/g, '').matchAll(assign)) {
+        const v = m[2] ? `\${${m[2]}}` : m[1].replace(/^(["'])([\s\S]*)\1$/, '$2')
+        const d = /^\$\{([A-Za-z_]\w*):?[-=]([\s\S]*)\}$/.exec(v)
+        value = !d ? v : d[1] === k && value ? value : d[2]
+      }
+    if (value !== undefined) out.push({ key: k, value })
   }
   return out
 }

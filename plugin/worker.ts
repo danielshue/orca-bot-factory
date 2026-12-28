@@ -6,8 +6,8 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  applySouls, botPrompt, botStates, changeStation, checks, defaultEnv, EDITABLE, lines, live, openPanel, orcaAvatar, pluginVersion, readFactoryFile, repoInfo,
-  saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, teamNames, teamView, updateReady, writeFactoryFile, type ChatModel, type Editable, type Env, type Job, type JobKind
+  applySouls, botPrompt, botStates, changeStation, checks, defaultEnv, EDITABLE, lines, live, openPanel, orcaAvatar, pluginVersion, getFactoryFile, repoInfo,
+  saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, saveFactoryFile, teamView, updateReady, type ChatModel, type Editable, type Env, type Job, type JobKind, type Outcome
 } from './core'
 import { listNeeds, messages, needsOf, readBoard, type RepoNeeds } from './notify'
 
@@ -21,10 +21,12 @@ const AUTO = 'autoUpdate'
 /** Storage: repository state folder -> the plugin version already offered or tried there. */
 const OFFERED = 'offered'
 const FIRST_LOOK_MS = 15_000
+/** Orca ends a panel request after 120 seconds at most; a save that takes longer goes on and is asked about. */
+const SAVE_WAIT_MS = 90_000
 const LOOK_MS = 10 * 60_000
 const bad = (message: string) => Object.assign(new Error(message), { code: 'invalid_params' })
 
-export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_LOOK_MS): void {
+export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_LOOK_MS, saveWaitMs = SAVE_WAIT_MS): void {
   const jobs = new Map<string, Job>()
   const running = (repo: string) => [...jobs.values()].find((j) => j.repo === repo && !j.done)
   const repoArg = async (repo: unknown) => {
@@ -143,6 +145,26 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     void followOnce().catch((e) => orca.log(`looking for a factory update failed: ${e instanceof Error ? e.message : String(e)}`))
   }
 
+  const saves = new Map<string, Outcome | null>()
+  let saveCount = 0
+  const inBackground = async <T extends Outcome>(work: () => Promise<T>): Promise<T> => {
+    const id = `save-${++saveCount}`
+    saves.set(id, null)
+    const done: Promise<T> = work()
+      .catch((e) => ({ ok: false, problems: [e instanceof Error ? e.message : String(e)] }) as unknown as T)
+      .then((r) => (saves.set(id, r), r))
+    const first = await Promise.race([done, new Promise<null>((r) => setTimeout(() => r(null), saveWaitMs).unref())])
+    if (first) return first
+    // The panel may be closed by the time it ends.
+    void done.then((r) => say(r.ok ? 'Bot Factory: saved' : 'Bot Factory: not saved', (r.note ?? r.problems[0] ?? '').slice(0, 200)))
+    return { ok: false, problems: [], diff: [], boardDiff: [], running: id } as unknown as T
+  }
+  orca.panels.handle('save.status', async ({ id }) => {
+    const r = saves.get(String(id))
+    if (r === null) return { done: false }
+    return { done: true, result: r ?? { ok: false, problems: ['The save was interrupted (the plugin restarted): look on GitHub for a pull request before saving again.'] } }
+  })
+
   orca.commands.register('bot-factory.needs-you', async () => listNeeds(await lookOnce()))
   setTimeout(watch, firstLookMs).unref()
   setInterval(watch, LOOK_MS).unref()
@@ -178,13 +200,15 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
 
   orca.panels.handle('file.get', async ({ repo, name }) => {
     await repoArg(repo)
-    return { text: readFactoryFile(repo, fileArg(name)) }
+    return getFactoryFile(env, repo, fileArg(name))
   })
 
-  orca.panels.handle('file.save', async ({ repo, name, text }) => {
+  orca.panels.handle('file.save', async ({ repo, name, text, hash }) => {
     await repoArg(repo)
     if (typeof text !== 'string' || text.length > 200_000) throw bad('text is too long')
-    return writeFactoryFile(repo, fileArg(name), text, teamNames(env, repo))
+    if (typeof hash !== 'string') throw bad('send the fingerprint the panel read')
+    const file = fileArg(name)
+    return inBackground(() => saveFactoryFile(env, repo, file, text, hash))
   })
 
   orca.panels.handle('job.start', async ({ repo, kind, line }) => {
@@ -222,7 +246,7 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
       if (typeof v !== 'string' || v.length > 400) throw bad(`${k} must be a short text`)
       e[k] = v
     }
-    return changeStation(env, repo, key, e, hash, Boolean(apply))
+    return inBackground(() => changeStation(env, repo, key, e, hash, Boolean(apply)))
   })
 
   orca.panels.handle('team.save', async ({ repo, rows, board, hash, boardHash, apply }) => {
@@ -250,7 +274,7 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
       columns: b.columns.map((x) => ({ id: short(x?.id, 40), name: short(x?.name, 60), note: short(x?.note, 120), color: short(x?.color, 20) })),
       place: Object.fromEntries(Object.entries(b.place && typeof b.place === 'object' ? (b.place as Record<string, unknown>) : {}).slice(0, 500).map(([k, v]) => [k.slice(0, 80), short(v, 40)]))
     }
-    return saveTeam(env, repo, { rows: cleanRows, board: cleanBoard, hash, boardHash }, Boolean(apply))
+    return inBackground(() => saveTeam(env, repo, { rows: cleanRows, board: cleanBoard, hash, boardHash }, Boolean(apply)))
   })
 
   const botModels = async () => {

@@ -7,8 +7,9 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { exec, listSource, PATH, proposeFiles, readSource, source, type Pr, type Source } from './repo'
 import {
-  boardProblems, COLORS, columnOf, configValues, DEFAULT_COLUMNS, EFFORTS, editStation, hashText, jobOf, lineDiff, MODEL_LABELS, parseStations, rowProblems, SAFETY_KEYS,
+  boardProblems, COLORS, columnOf, configValues, DEFAULT_COLUMNS, EFFORTS, editStation, hashText, jobOf, lineDiff, MODEL_LABELS, parseStations, rowProblems, SAFETY_KEYS, settingLines,
   slug, STAGES, textDiff, writeTable, type Board, type Column, type DiffLine, type RowEdit, type Stage, type Station, type StationEdit
 } from './team'
 
@@ -17,6 +18,8 @@ export type Env = {
   home: string
   /** The orca CLI. */
   orca: string
+  /** The GitHub CLI (`gh` when unset). */
+  gh?: string
   /** This plugin's folder: install.sh, engine/, lines/, bots/. */
   src: string
 }
@@ -41,7 +44,6 @@ export function defaultEnv(): Env {
   }
 }
 
-const PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin', process.env.PATH ?? ''].join(':')
 const read = (f: string) => {
   try {
     return fs.readFileSync(f, 'utf8')
@@ -107,10 +109,10 @@ export async function repoInfo(repo: string): Promise<RepoInfo> {
   if (info.installed?.line === 'dev')
     info.missing = ['tools/dev/verify.sh', 'AGENTS.md', '.github/ISSUE_TEMPLATE/factory.md'].filter((f) => !fs.existsSync(path.join(repo, f)))
   if (info.installed) {
-    info.uncommitted = Boolean((await run('git', ['-C', repo, 'status', '--porcelain', '--', 'factory'])).out)
+    info.uncommitted = Boolean((await run('git', ['-C', repo, 'status', '--porcelain', '--', 'factory', ':(exclude,glob)factory/**/__pycache__/**', ':(exclude,glob)factory/**/*.pyc'])).out)
     if (info.base) {
       const onBase = await run('git', ['-C', repo, 'cat-file', '-e', `origin/${info.base}:factory/config.sh`])
-      const diff = await run('git', ['-C', repo, 'diff', '--quiet', `origin/${info.base}`, 'HEAD', '--', 'factory'])
+      const diff = await run('git', ['-C', repo, 'diff', '--quiet', `origin/${info.base}...HEAD`, '--', 'factory'])
       info.notPushed = onBase.code !== 0 || diff.code !== 0
       if (info.installed.managed) info.running = await runningVersion(repo, info.base)
     }
@@ -196,10 +198,11 @@ export function readFactoryFile(repo: string, name: Editable): string | null {
 }
 
 /** Problems with a station table: each row has 10 tab-separated columns, a known precheck, a model chain of known
- *  labels and an effort, and (when `bots` is given) a bot of the team. */
-export function stationProblems(text: string, repo?: string, bots?: readonly string[]): string[] {
+ *  labels and an effort, and (when `bots` is given) a bot of the team. `bin` is the repository, or what factory/bin holds. */
+export function stationProblems(text: string, bin?: string | ReadonlySet<string>, bots?: readonly string[]): string[] {
   const out: string[] = []
   const keys = new Set<string>()
+  const has = (f: string) => (typeof bin === 'string' ? fs.existsSync(path.join(bin, 'factory', 'bin', f)) : bin!.has(f))
   text.split('\n').forEach((l, i) => {
     if (!l.trim() || l.startsWith('#')) return
     const c = l.split('\t')
@@ -207,23 +210,90 @@ export function stationProblems(text: string, repo?: string, bots?: readonly str
     if (keys.has(c[0])) out.push(`line ${i + 1}: key ${c[0]} is used twice`)
     keys.add(c[0])
     if (c[5].trim().split(/\s+/).length !== 5) out.push(`line ${i + 1}: schedule "${c[5]}" needs 5 cron fields`)
-    if (repo && c[7] !== '-' && !fs.existsSync(path.join(repo, 'factory', 'bin', c[7].split(' ')[0])))
-      out.push(`line ${i + 1}: precheck ${c[7]} is not in factory/bin`)
+    if (bin && c[7] !== '-' && !has(c[7].split(' ')[0])) out.push(`line ${i + 1}: precheck ${c[7]} is not in factory/bin`)
     for (const p of rowProblems(c, bots)) out.push(`line ${i + 1}: ${p}`)
   })
   return out
 }
 
-export function writeFactoryFile(repo: string, name: Editable, text: string, bots?: readonly string[]): { ok: boolean; problems: string[] } {
-  if (!EDITABLE.includes(name)) return { ok: false, problems: ['not an editable file'] }
-  const problems = name === 'stations.tsv' ? stationProblems(text, repo, bots) : []
-  if (problems.length) return { ok: false, problems }
-  const f = path.join(repo, 'factory', name)
-  if (!fs.existsSync(f)) return { ok: false, problems: ['install the factory first'] }
-  fs.writeFileSync(f + '.tmp', text.endsWith('\n') ? text : text + '\n')
-  fs.renameSync(f + '.tmp', f)
-  if (name === 'stations.tsv') applyLiveSync(repo)
-  return { ok: true, problems: [] }
+// ---------- the files on GitHub ----------
+
+/** What the factory files of a repository are now (origin fetched first). */
+export async function factorySource(env: Env, repo: string): Promise<Source> {
+  const info = await repoInfo(repo)
+  if (!info.ok) throw Object.assign(new Error(info.problem ?? 'not a usable repository'), { code: 'invalid_params' })
+  return source(env.gh ?? 'gh', repo, info.base ?? 'main', info.slug!)
+}
+
+const fileText = (repo: string, src: Source, name: string) => readSource(repo, src, `factory/${name}`)
+
+export async function getFactoryFile(env: Env, repo: string, name: Editable): Promise<{ text: string | null; hash: string; source: Source }> {
+  const src = await factorySource(env, repo)
+  const text = await fileText(repo, src, name)
+  return { text, hash: text === null ? '' : hashText(text), source: src }
+}
+
+/** `running`: the save is still going (a repository's hooks can take long); ask `save.status` with it. */
+export type Outcome = { ok: boolean; problems: string[]; note?: string; pr?: Pr | null; running?: string }
+
+/** One save at a time for a repository: two at once would each open a pull request. */
+const saving = new Map<string, Promise<unknown>>()
+function oneAtATime<T>(repo: string, work: () => Promise<T>): Promise<T> {
+  const next = (saving.get(repo) ?? Promise.resolve()).then(work, work)
+  saving.set(repo, next.catch(() => undefined))
+  return next
+}
+
+/** The safety limits one config.sh sets differently from another. */
+function limitChanges(was: string, now: string): string[] {
+  const out: string[] = []
+  for (const k of [...SAFETY_KEYS, 'FACTORY_PROTECT_BRANCH', 'FACTORY_PROTECT_ADMINS']) {
+    if (JSON.stringify(settingLines(was, k)) === JSON.stringify(settingLines(now, k))) continue
+    const [a, b] = [was, now].map((t) => (configValues(t, [k])[0]?.value ?? '(unset)').replace(/\s+/g, ' '))
+    out.push(a === b ? `- ${k}: the lines that set it changed (it reads as ${a})` : `- ${k}: ${a} -> ${b}`)
+  }
+  return out
+}
+
+/** Puts changed factory files where the source says they live. */
+async function store(env: Env, repo: string, src: Source, files: Partial<Record<Editable | typeof BOARD_FILE, string>>): Promise<Outcome> {
+  const entries = Object.entries(files) as [string, string][]
+  if (src.blocked) return { ok: false, problems: [src.blocked] }
+  if (src.kind === 'checkout') {
+    for (const [name, text] of entries) {
+      const f = path.join(repo, 'factory', name)
+      fs.writeFileSync(f + '.tmp', text)
+      fs.renameSync(f + '.tmp', f)
+    }
+    return { ok: true, problems: [], pr: null, note: `Saved in your checkout: factory/ is not on origin/${src.base} yet. Commit and push it.` }
+  }
+  const names = entries.map(([n]) => `factory/${n}`)
+  const r = await proposeFiles(env.gh ?? 'gh', repo, src, Object.fromEntries(entries.map(([n, t]) => [`factory/${n}`, t])), `Bot Factory: change ${names.join(', ')}`, limitChanges)
+  if (!r.ok) return { ok: false, problems: [r.problem] }
+  return { ok: true, problems: [], pr: r.pr, note: r.note }
+}
+
+/** The Configure step's save. `hash` is the fingerprint of the text the panel read. */
+export function saveFactoryFile(env: Env, repo: string, name: Editable, text: string, hash: string): Promise<Outcome & { hash?: string; conflict?: boolean }> {
+  return oneAtATime(repo, async () => {
+    if (!EDITABLE.includes(name)) return { ok: false, problems: ['not an editable file'] }
+    const src = await factorySource(env, repo)
+    if (src.blocked) return { ok: false, problems: [src.blocked] }
+    const before = await fileText(repo, src, name)
+    if (before === null) return { ok: false, problems: ['install the factory first'] }
+    if (hashText(before) !== hash) return { ok: false, conflict: true, problems: [`factory/${name} changed since the panel read it; reload and edit again`] }
+    const next = text.endsWith('\n') ? text : text + '\n'
+    if (next === before) return { ok: false, problems: ['nothing changed'] }
+    const problems =
+      name === 'stations.tsv'
+        ? stationProblems(next, new Set(await listSource(repo, src, 'factory/bin')), boardFrom(env, await fileText(repo, src, BOARD_FILE)).board.bots.map((b) => b.name))
+        : (await exec('bash', ['-n', '-c', next], repo)).code
+          ? ['config.sh does not parse as a shell script']
+          : []
+    if (problems.length) return { ok: false, problems }
+    const r = await store(env, repo, src, { [name]: next })
+    return { ...r, hash: r.ok ? hashText(next) : undefined }
+  })
 }
 
 // ---------- the bot team ----------
@@ -307,10 +377,10 @@ export async function setBotModel(env: Env, name: string, model: string, effort:
   return { id, model: launch?.model ?? (m || null), effort: launch?.options?.effort ?? (effort || null), at: Date.now() }
 }
 
-export function botStates(env: Env, repo?: string, bots: TeamBot[] = team(env)): BotState[] {
+export function botStates(env: Env, repo?: string, bots: TeamBot[] = team(env), stations?: string): BotState[] {
   const have = orcaBots(env)
   const lead = team(env).find((b) => b.coordinator)?.folder
-  const table = repo ? readFactoryFile(repo, 'stations.tsv') ?? '' : ''
+  const table = stations ?? (repo ? readFactoryFile(repo, 'stations.tsv') ?? '' : '')
   const byBot = new Map<string, string[]>()
   for (const l of table.split('\n')) {
     if (!l.trim() || l.startsWith('#')) continue
@@ -508,12 +578,6 @@ export type TeamMember = BotState & {
   /** Its stations in this repo's table, in table order. */
   rows: (Station & { column: string })[]
 }
-export type LiveTable = {
-  /** The saved table is what runs now: Nhịp reads it from the next tick (a local copy until main has it). */
-  active: boolean
-  /** Why a save cannot reach the runs at once (factory/ not on origin yet, or the engine is older). */
-  note: string
-}
 export type TeamView = {
   repo: RepoInfo
   stages: readonly Stage[]
@@ -541,7 +605,9 @@ export type TeamView = {
   /** PLAYBOOK sections the table uses, and the precheck scripts in factory/bin, to pick from. */
   sections: string[]
   prechecks: string[]
-  live: LiveTable
+  source: Source
+  /** An older save's local copy of the table, which the scheduler still runs in place of the base branch's. */
+  localOverride: string
 }
 
 function avatarOf(env: Env, folder: string): string | null {
@@ -552,8 +618,7 @@ function avatarOf(env: Env, folder: string): string | null {
 export const BOARD_FILE = 'team.json'
 
 /** factory/team.json, or the defaults: the plugin's team, the five stages, every station in its section's stage. */
-export function boardOf(env: Env, repo: string): { board: Board; saved: boolean; text: string | null } {
-  const text = read(path.join(repo, 'factory', BOARD_FILE))
+export function boardFrom(env: Env, text: string | null): { board: Board; saved: boolean; text: string | null } {
   const dflt: Board = { bots: team(env), columns: DEFAULT_COLUMNS.map((c) => ({ ...c })), place: {} }
   if (text === null) return { board: dflt, saved: false, text }
   try {
@@ -569,32 +634,25 @@ export function boardOf(env: Env, repo: string): { board: Board; saved: boolean;
   }
 }
 
-/** The names of this repository's team (factory/team.json when there is one), for the station checks. */
-export function teamNames(env: Env, repo: string): string[] {
-  return boardOf(env, repo).board.bots.map((b) => b.name)
-}
-
-function sectionsOf(repo: string, rows: Station[]): string[] {
+function sectionsOf(rows: Station[]): string[] {
   const set = new Set(rows.map((r) => r.section).filter((x) => x && x !== '-'))
   return [...set].sort()
 }
-function prechecksOf(repo: string): string[] {
-  try {
-    return fs.readdirSync(path.join(repo, 'factory', 'bin')).filter((f) => /^(has-|next-pr|stuck|solo)/.test(f) && f.endsWith('.sh')).sort()
-  } catch {
-    return []
-  }
-}
+const prechecksOf = (bin: string[]) => bin.filter((f) => /^(has-|next-pr|stuck|solo)/.test(f) && f.endsWith('.sh')).sort()
 
 export async function teamView(env: Env, repo: string): Promise<TeamView> {
   const info = await repoInfo(repo)
   if (!info.ok) throw Object.assign(new Error(info.problem ?? 'not a usable repository'), { code: 'invalid_params' })
   if (!info.installed) throw Object.assign(new Error('install the factory first'), { code: 'invalid_params' })
-  const table = readFactoryFile(repo, 'stations.tsv') ?? ''
-  const { board, saved, text } = boardOf(env, repo)
+  const src = await factorySource(env, repo)
+  const table = (await fileText(repo, src, 'stations.tsv')) ?? ''
+  const { board, saved, text } = boardFrom(env, await fileText(repo, src, BOARD_FILE))
+  const bin = await listSource(repo, src, 'factory/bin')
+  const st = await stateDir(repo)
+  const local = st ? path.join(st, 'live', 'stations.tsv') : ''
   const rows = parseStations(table).map((r) => ({ ...r, column: columnOf(board, r.key, r.section) }))
   const names = board.bots.map((b) => b.name)
-  const states = botStates(env, repo, board.bots)
+  const states = botStates(env, repo, board.bots, table)
   return {
     repo: info,
     stages: STAGES,
@@ -604,53 +662,54 @@ export async function teamView(env: Env, repo: string): Promise<TeamView> {
     bots: states.map((b) => ({ ...b, avatar: avatarOf(env, b.folder), rows: rows.filter((r) => r.bot.toLowerCase() === b.name.toLowerCase()) })),
     orcaBots: pickableBots(env),
     orphans: rows.filter((r) => !names.some((n) => n.toLowerCase() === r.bot.toLowerCase())),
-    limits: configValues(readFactoryFile(repo, 'config.sh') ?? '', SAFETY_KEYS),
+    limits: configValues((await fileText(repo, src, 'config.sh')) ?? '', SAFETY_KEYS),
     hash: hashText(table),
     boardHash: text === null ? '' : hashText(text),
-    problems: stationProblems(table, repo, names),
+    problems: stationProblems(table, new Set(bin), names),
     labels: MODEL_LABELS,
     efforts: EFFORTS,
     colors: COLORS,
-    sections: sectionsOf(repo, rows),
-    prechecks: prechecksOf(repo),
-    live: await liveTable(repo)
+    sections: sectionsOf(rows),
+    prechecks: prechecksOf(bin),
+    source: src,
+    localOverride: local && fs.existsSync(local) ? path.dirname(local) : ''
   }
 }
 
-export type StationChange = { ok: boolean; problems: string[]; diff: DiffLine[]; hash: string; conflict?: boolean; live?: LiveTable }
+export type StationChange = Outcome & { diff: DiffLine[]; hash: string; conflict?: boolean }
 
 /** Checks one station's edit against the table as it is now, and with `apply` writes it. Refused when the file changed
  *  since the panel read it (`hash`), when the edit leaves the table with a problem, or when it changes nothing. */
-export async function changeStation(env: Env, repo: string, key: string, edit: StationEdit, hash: string, apply: boolean): Promise<StationChange> {
-  const before = readFactoryFile(repo, 'stations.tsv')
-  if (before === null) return { ok: false, problems: ['install the factory first'], diff: [], hash: '' }
-  if (hashText(before) !== hash)
-    return { ok: false, conflict: true, problems: ['stations.tsv changed since the Team view read it; reload and edit again'], diff: [], hash: hashText(before) }
-  const after = editStation(before, key, edit)
-  const diff = lineDiff(before, after)
-  const names = teamNames(env, repo)
-  // Only problems on the edited row block the save: an old problem elsewhere is the Configure step's to fix.
-  const row = diff.find((d) => d.kind === '+')?.line
-  const problems = stationProblems(after, repo, names).filter((p) => !row || p.startsWith(`line ${row}:`))
-  if (!diff.length) return { ok: false, problems: ['nothing changed'], diff, hash }
-  if (problems.length || !apply) return { ok: !problems.length, problems, diff, hash }
-  const f = path.join(repo, 'factory', 'stations.tsv')
-  fs.writeFileSync(f + '.tmp', after)
-  fs.renameSync(f + '.tmp', f)
-  return { ok: true, problems: [], diff, hash: hashText(after), live: await applyLive(repo) }
+export function changeStation(env: Env, repo: string, key: string, edit: StationEdit, hash: string, apply: boolean): Promise<StationChange> {
+  return oneAtATime(repo, async () => {
+    const src = await factorySource(env, repo)
+    if (apply && src.blocked) return { ok: false, problems: [src.blocked], diff: [], hash }
+    const before = await fileText(repo, src, 'stations.tsv')
+    if (before === null) return { ok: false, problems: ['install the factory first'], diff: [], hash: '' }
+    if (hashText(before) !== hash)
+      return { ok: false, conflict: true, problems: ['stations.tsv changed since the Team view read it; reload and edit again'], diff: [], hash: hashText(before) }
+    const after = editStation(before, key, edit)
+    const diff = lineDiff(before, after)
+    const names = boardFrom(env, await fileText(repo, src, BOARD_FILE)).board.bots.map((b) => b.name)
+    // Only problems on the edited row block the save: an old problem elsewhere is the Configure step's to fix.
+    const row = diff.find((d) => d.kind === '+')?.line
+    const bin = new Set(await listSource(repo, src, 'factory/bin'))
+    const problems = stationProblems(after, bin, names).filter((p) => !row || p.startsWith(`line ${row}:`))
+    if (!diff.length) return { ok: false, problems: ['nothing changed'], diff, hash }
+    if (problems.length || !apply) return { ok: !problems.length, problems, diff, hash }
+    const r = await store(env, repo, src, { 'stations.tsv': after })
+    return { ...r, diff, hash: r.ok ? hashText(after) : hash }
+  })
 }
 
 export type TeamSave = { rows: RowEdit[]; board: Board; hash: string; boardHash: string }
-export type TeamChange = {
-  ok: boolean
-  problems: string[]
+export type TeamChange = Outcome & {
   /** The change to factory/stations.tsv and to factory/team.json. */
   diff: DiffLine[]
   boardDiff: DiffLine[]
   hash: string
   boardHash: string
   conflict?: boolean
-  live?: LiveTable
 }
 
 /** The board as written to team.json: stable key order, places only for stations that exist and differ from their default. */
@@ -670,11 +729,17 @@ export function boardText(board: Board, rows: RowEdit[]): string {
 }
 
 /** The whole Team board at once: the station rows (added, removed, changed), the team and the columns. Checks it all, shows the
- *  diffs, and with `apply` writes factory/stations.tsv and factory/team.json, then hands the table to the running scheduler. */
-export async function saveTeam(env: Env, repo: string, input: TeamSave, apply: boolean): Promise<TeamChange> {
-  const before = readFactoryFile(repo, 'stations.tsv')
-  const cur = boardOf(env, repo)
+ *  diffs, and with `apply` proposes factory/stations.tsv and factory/team.json to the repository (see repo.ts). */
+export function saveTeam(env: Env, repo: string, input: TeamSave, apply: boolean): Promise<TeamChange> {
+  return oneAtATime(repo, () => saveBoard(env, repo, input, apply))
+}
+
+async function saveBoard(env: Env, repo: string, input: TeamSave, apply: boolean): Promise<TeamChange> {
+  const src = await factorySource(env, repo)
   const empty = { diff: [], boardDiff: [], hash: '', boardHash: '' }
+  if (apply && src.blocked) return { ok: false, problems: [src.blocked], ...empty }
+  const before = await fileText(repo, src, 'stations.tsv')
+  const cur = boardFrom(env, await fileText(repo, src, BOARD_FILE))
   if (before === null) return { ok: false, problems: ['install the factory first'], ...empty }
   const curBoardHash = cur.text === null ? '' : hashText(cur.text)
   if (hashText(before) !== input.hash || curBoardHash !== input.boardHash)
@@ -699,7 +764,7 @@ export async function saveTeam(env: Env, repo: string, input: TeamSave, apply: b
   const diff = textDiff(before, after)
   const changed = new Set(diff.filter((d) => d.kind === '+').map((d) => d.line))
   // Rows the save writes must pass every check; an old problem on a row it keeps is the Configure step's to fix.
-  for (const p of stationProblems(after, repo, names)) {
+  for (const p of stationProblems(after, new Set(await listSource(repo, src, 'factory/bin')), names)) {
     const m = /^line (\d+):/.exec(p)
     if (!m || changed.has(Number(m[1]))) problems.push(p)
   }
@@ -714,74 +779,9 @@ export async function saveTeam(env: Env, repo: string, input: TeamSave, apply: b
   const boardHash = curBoardHash
   if (!diff.length && boardSame) return { ok: false, problems: ['nothing changed'], diff, boardDiff, hash, boardHash }
   if (problems.length || !apply) return { ok: !problems.length, problems, diff, boardDiff, hash, boardHash }
-  const write = (name: string, text: string) => {
-    const f = path.join(repo, 'factory', name)
-    fs.writeFileSync(f + '.tmp', text)
-    fs.renameSync(f + '.tmp', f)
-  }
-  if (diff.length) write('stations.tsv', after)
-  if (!boardSame) write(BOARD_FILE, nextBoard)
-  return { ok: true, problems: [], diff, boardDiff, hash: hashText(after), boardHash: boardSame ? boardHash : hashText(nextBoard), live: await applyLive(repo) }
-}
-
-// ---------- handing a saved table to the running scheduler ----------
-
-/** Nhịp runs factory/ from origin/<base>. A saved table that main does not have yet goes to `<git common dir>/factory/live/`:
- *  tick.sh reads `stations.tsv` there from its next tick, as long as main's table is still the one named in `stations.base`
- *  (the blob it was saved over). Once main has the same table, or main's table moves on, tick.sh drops the copy. */
-export const LIVE_DIR = 'live'
-
-async function liveFiles(repo: string): Promise<{ dir: string; base: string | null; remote: string } | null> {
-  const st = await stateDir(repo)
-  if (!st) return null
-  const head = await run('git', ['-C', repo, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
-  const remote = head.code ? 'origin/main' : head.out
-  const blob = await run('git', ['-C', repo, 'rev-parse', '--verify', '--quiet', `${remote}:factory/stations.tsv`])
-  return { dir: path.join(st, LIVE_DIR), base: blob.code ? null : blob.out, remote }
-}
-
-export async function applyLive(repo: string): Promise<LiveTable> {
-  const lf = await liveFiles(repo)
-  const table = readFactoryFile(repo, 'stations.tsv')
-  if (!lf || table === null) return { active: false, note: 'not a git repository' }
-  const copy = path.join(lf.dir, 'stations.tsv')
-  if (!lf.base) {
-    fs.rmSync(lf.dir, { recursive: true, force: true })
-    return { active: false, note: `factory/ is not on ${lf.remote} yet: the scheduler is not running it. Commit and push factory/, then Go live.` }
-  }
-  const onMain = await run('git', ['-C', repo, 'cat-file', 'blob', lf.base])
-  if (!onMain.code && onMain.out === table.trim()) {
-    fs.rmSync(lf.dir, { recursive: true, force: true })
-    return { active: true, note: `the same as ${lf.remote}` }
-  }
-  fs.mkdirSync(lf.dir, { recursive: true })
-  fs.writeFileSync(copy + '.tmp', table)
-  fs.renameSync(copy + '.tmp', copy)
-  fs.writeFileSync(path.join(lf.dir, 'stations.base'), lf.base + '\n')
-  return liveTable(repo)
-}
-
-/** Synchronous callers (file.save) start the hand-over and do not wait for it. */
-function applyLiveSync(repo: string): void {
-  void applyLive(repo).catch(() => undefined)
-}
-
-export async function liveTable(repo: string): Promise<LiveTable> {
-  const lf = await liveFiles(repo)
-  if (!lf) return { active: false, note: 'not a git repository' }
-  if (!lf.base) return { active: false, note: `factory/ is not on ${lf.remote} yet` }
-  const copy = read(path.join(lf.dir, 'stations.tsv'))
-  const table = readFactoryFile(repo, 'stations.tsv')
-  const onMain = await run('git', ['-C', repo, 'cat-file', 'blob', lf.base])
-  const mainText = onMain.code ? null : onMain.out
-  if (table !== null && mainText === table.trim()) return { active: true, note: `the same as ${lf.remote}` }
-  if (copy === null) return { active: false, note: `stations.tsv differs from ${lf.remote}; save it here to run it now` }
-  if (table !== null && copy !== table) return { active: false, note: 'stations.tsv was changed outside the Team view; save it here to run it now' }
-  // The copy runs only on an engine whose tick.sh reads it.
-  const tick = await run('git', ['-C', repo, 'show', `${lf.remote}:factory/bin/tick.sh`])
-  if (!tick.code && !tick.out.includes('live/stations.tsv'))
-    return { active: false, note: `saved, but the engine on ${lf.remote} is older and reads only main's table: update the factory (install.sh) and merge it once` }
-  return { active: true, note: `running from the next tick (within 5 minutes); not in ${lf.remote} yet: commit factory/ to keep it` }
+  const r = await store(env, repo, src, { ...(diff.length ? { 'stations.tsv': after } : {}), ...(boardSame ? {} : { [BOARD_FILE]: nextBoard }) })
+  if (!r.ok) return { ...r, diff, boardDiff, hash, boardHash }
+  return { ...r, diff, boardDiff, hash: hashText(after), boardHash: boardSame ? boardHash : hashText(nextBoard) }
 }
 
 // ---------- opening the Team view from elsewhere ----------

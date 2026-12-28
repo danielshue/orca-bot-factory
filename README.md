@@ -95,7 +95,8 @@ steps, for a repository Orca already knows.
    After an update of the plugin, a notification says the repository can follow: press **Update**, or turn on
    **Update this repository by itself** and every later plugin update reaches the running bots with no step from you.
 3. **Configure and test**: edit `factory/config.sh` and `factory/stations.tsv` in place (the station
-   table is checked before it is saved), then run every factory test.
+   table is checked before it is saved; saving opens a pull request, see the Team panel below), then run every factory
+   test of your checkout.
 4. **The bot team**: which of the nine bots Orca has, and which still need their factory soul. Orca
    lets only you create bots, so the panel gives you a prompt to paste into any bot's chat: it offers
    one card per missing bot, and you press **Create bot** on each. **Apply souls** then writes each
@@ -133,11 +134,20 @@ Everything on the board can be changed, then saved at once:
 Nothing else is written until **Review & save**: it runs the same checks as step 3 (each bot in the team, model labels the
 factory knows, 5-field schedules, prechecks in `factory/bin`, unique keys), shows the line-by-line change to
 `factory/stations.tsv` and `factory/team.json` (the team, the columns and which column a station sits in), and is
-refused if either file changed since you opened it. **Save and apply now** writes both files and hands the table to
-the running scheduler: Nhịp runs `factory/` from `origin/<base>`, so the saved table also goes to
-`<git dir>/factory/live/stations.tsv`, which `tick.sh` uses from its next tick (within 5 minutes). Once main has the
-same table the copy is dropped; if main's table moves on first, main wins and the copy is dropped. Commit `factory/`
-and merge it to keep the change. Bot Metrics' canvas opens this panel, on one bot when you click its name.
+refused if either file changed since you opened it.
+
+**The repository on GitHub is where these files live.** The Team view and step 3 read `factory/config.sh`,
+`stations.tsv` and `team.json` from a freshly fetched `origin/<base>`, and saving commits them to a
+`bot-factory/settings-…` branch and opens a pull request with `gh`. **A change applies once you merge it.** While that
+pull request is open, the view includes it and further saves are added to it; a conflict with the base branch refuses
+the save. The base branch is never pushed to and your checkout is not touched (the commit is made in a temporary
+worktree, with the repository's own signing and hooks: generated hooks such as husky's `.husky/_` are taken from your
+checkout, the packages are installed first when there are hooks, and a save is refused where the hooks cannot be run).
+A settings branch is added to only if this clone pushed it, nobody has pushed to it since, and it changes nothing
+but these three files; otherwise it is left alone and a new one is started. If opening the pull request fails, the
+next save adds to the same branch and tries again. `cursor:` models are accepted for
+repositories whose engine runs Cursor; the bundled `tick.sh` does not. Until `factory/` is on `origin/<base>`, saves write the checkout.
+Bot Metrics' canvas opens this panel, on one bot when you click its name.
 
 <img src="docs/images/team.jpg" alt="The Team panel: a row per bot, its stations under each stage with their schedule and model chain, and the day's schedule below" width="100%">
 
