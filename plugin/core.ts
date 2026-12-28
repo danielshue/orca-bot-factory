@@ -302,7 +302,7 @@ export type TeamBot = { name: string; folder: string; role: string; purpose: str
 export type BotState = TeamBot & {
   /** Orca lists it on this machine. */
   here: boolean
-  /** The server or computer it lives on when that is not this one, else ''. */
+  /** The server or computer a bot of this name is on, when one is not on this one; '' else. It can be `here` too. */
   on: string
   /** Its folder in ~/.orca/bots, when it lives here. */
   home: string | null
@@ -326,17 +326,23 @@ export function team(env: Env): TeamBot[] {
 
 /** A bot Orca lists. `on` names the server or computer it lives on, '' for this machine; `home` is its folder here. */
 export type OrcaBot = { id: string; name: string; agent: string | null; on: string; purpose: string; home: string | null }
+/** `unreachable` names the servers that did not answer: their bots are missing from the list, not gone. */
+export type BotList = OrcaBot[] & { unreachable: string[] }
 
 /** `orca bot list`: the truth for which bots exist and where. A folder in ~/.orca/bots that Orca does not list is a
  *  leftover. null when Orca cannot be asked. */
-export async function orcaBots(env: Env): Promise<OrcaBot[] | null> {
+export async function orcaBots(env: Env): Promise<BotList | null> {
   const r = await run(env.orca, ['bot', 'list', '--json'], undefined, 30_000)
   type Listed = { id?: unknown; name?: unknown; agent?: unknown; specialty?: unknown; server?: { on?: string; name?: string }; client?: { on?: string; name?: string } }
   let list: Listed[]
+  let unreachable: string[]
   try {
     const j = JSON.parse(r.out)
     if (r.code || !Array.isArray(j.result.bots)) return null
-    list = j.result.bots
+    // Paired computers' bots come in a list of their own, one per computer.
+    const clients: { name?: string; bots?: Listed[] }[] = j.result.clients ?? []
+    list = [...j.result.bots, ...clients.flatMap((c) => (c.bots ?? []).map((b) => ({ ...b, client: { name: c.name } })))]
+    unreachable = (j.result.unreachable ?? []).map((s: { name?: string }) => String(s.name || 'a paired server'))
   } catch {
     return null
   }
@@ -356,12 +362,13 @@ export async function orcaBots(env: Env): Promise<OrcaBot[] | null> {
       /* not a bot */
     }
   }
-  return list.flatMap((b) => {
+  const out = list.flatMap((b) => {
     if (typeof b.id !== 'string' || typeof b.name !== 'string') return []
     const far = b.server ?? b.client
     const on = far ? String(far.on || far.name || 'another computer') : ''
     return [{ id: b.id, name: b.name, agent: typeof b.agent === 'string' ? b.agent : null, on, purpose: typeof b.specialty === 'string' ? b.specialty : '', home: on ? null : (homes.get(b.id) ?? null) }]
   })
+  return Object.assign(out, { unreachable })
 }
 
 /** The listed bot of a name; the one on this machine comes first. */
@@ -417,7 +424,7 @@ export async function botStates(env: Env, repo?: string, bots: TeamBot[] = team(
     const mine = read(path.join(env.src, 'bots', b.folder, 'SOUL.md'))
     const theirs = home ? read(path.join(home, 'SOUL.md')) : null
     return {
-      ...b, here: Boolean(o && !o.on), on: o?.on ?? '', home, id: o?.id ?? null, agent: o?.agent ?? null, soul: theirs === null ? 'none' : theirs === mine ? 'factory' : 'other',
+      ...b, here: Boolean(o && !o.on), on: have.find((x) => x.on && x.name.toLowerCase() === b.name.toLowerCase())?.on ?? '', home, id: o?.id ?? null, agent: o?.agent ?? null, soul: theirs === null ? 'none' : theirs === mine ? 'factory' : 'other',
       stations: byBot.get(b.name.toLowerCase()) ?? [], coordinator: b.folder === lead, job: jobOf(b)
     }
   })
@@ -451,12 +458,16 @@ export async function pickableBots(env: Env, listed?: OrcaBot[] | null): Promise
   return botStates(env, undefined, found.sort((a, b) => a.name.localeCompare(b.name)), undefined, have)
 }
 
-/** Where the factory's bots live when that is not here; `block` when none of them is here, so this machine must not get a
- *  scheduler of its own. */
-export function botsAway(bots: readonly BotState[]): { on: string; block: boolean } | null {
+/** Why this machine may not be where the factory goes live: its bots are elsewhere, or a server that may hold the
+ *  missing ones did not answer. `block` when no scheduler may be made here; a namesake of a bot elsewhere does not count
+ *  as that bot living here. */
+export function botsAway(bots: readonly BotState[], unreachable: readonly string[] = []): { on: string; block: boolean; unreachable: boolean } | null {
+  if (unreachable.length && bots.some((b) => !b.here && !b.on)) return { on: unreachable.join(', '), block: true, unreachable: true }
   const away = bots.filter((b) => b.on)
-  return away.length ? { on: [...new Set(away.map((b) => b.on))].join(', '), block: !bots.some((b) => b.here) } : null
+  return away.length ? { on: [...new Set(away.map((b) => b.on))].join(', '), block: !bots.some((b) => b.here && !b.on), unreachable: false } : null
 }
+
+export const unsure = (servers: string) => `Could not reach ${servers}: a bot that seems missing may live there`
 
 const q = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
 
@@ -467,6 +478,7 @@ export async function botPrompt(env: Env, names?: string[]): Promise<string> {
   if (!listed) throw Object.assign(new Error(NO_LIST), { code: 'failed' })
   const want = (await botStates(env, undefined, undefined, undefined, listed)).filter((b) => !b.here && !b.on && (!names || names.includes(b.name)))
   if (!want.length) return ''
+  if (listed.unreachable.length) throw Object.assign(new Error(unsure(listed.unreachable.join(', '))), { code: 'failed' })
   const cmds = want.map((b) => `${env.orca} bot create --offer --name ${q(b.name)} --purpose ${q(b.purpose)}`)
   return [
     `Please offer me these ${want.length} bots for my Orca Bot Factory team, one card each, by running these commands exactly as written. Do not change the names. Then stop; I will press Create bot on each card.`,
@@ -676,7 +688,7 @@ export async function teamView(env: Env, repo: string): Promise<TeamView> {
     boardSaved: saved,
     bots: states.map((b) => ({ ...b, avatar: avatarOf(env, b.folder), rows: rows.filter((r) => r.bot.toLowerCase() === b.name.toLowerCase()) })),
     orcaBots: await pickableBots(env, listed),
-    botsProblem: listed ? '' : NO_LIST,
+    botsProblem: !listed ? NO_LIST : listed.unreachable.length && states.some((b) => !b.here && !b.on) ? unsure(listed.unreachable.join(', ')) : '',
     orphans: rows.filter((r) => !names.some((n) => n.toLowerCase() === r.bot.toLowerCase())),
     limits: configValues((await fileText(repo, src, 'config.sh')) ?? '', SAFETY_KEYS),
     hash: hashText(table),

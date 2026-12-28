@@ -1,14 +1,24 @@
 // Bot pictures through the repository, and which bots exist where. A local bare origin, a fake orca and a fake gh.
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { AVATAR_MAX, botAvatar, syncAvatars } from './avatars'
 import { botPrompt, botStates, botsAway, setBotModel, startJob, teamView, type Job } from './core'
 import { git, makeMachine } from './fixture'
+import { cleanImage } from './image'
 import { activateWith } from './worker'
 
-const png = (n: number) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n, 0, 255])
-const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2])
+const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const chunk = (type: string, data: number[] | Buffer) => {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length)
+  return Buffer.concat([len, Buffer.from(type), Buffer.from(data), Buffer.alloc(4)])
+}
+const png = (n: number, ...extra: Buffer[]) => Buffer.concat([sig, chunk('IHDR', [n]), ...extra, chunk('IDAT', [0, 255]), chunk('IEND', [])])
+const seg = (m: number, data: Buffer | number[]) => Buffer.concat([Buffer.from([0xff, m, 0, data.length + 2]), Buffer.from(data)])
+const jpeg = (...extra: Buffer[]) => Buffer.concat([Buffer.from([0xff, 0xd8]), ...extra, seg(0xdb, [0, 1]), seg(0xda, [1]), Buffer.from([7, 0xff, 0, 0xff, 0xd0, 8, 0xff, 0xd9])])
+const jpg = jpeg()
 
 /** factory/ on origin's main, and Dinesh with an uploaded picture. */
 async function pushed() {
@@ -96,7 +106,7 @@ test('only real pictures of a sendable size, of bots Orca lists on this machine'
   try {
     m.set(Buffer.from('not an image'))
     assert.equal(await syncAvatars(m.env, m.repo), null)
-    m.set(Buffer.concat([png(1), Buffer.alloc(AVATAR_MAX)]))
+    m.set(png(1, chunk('tEXt', Buffer.alloc(AVATAR_MAX))))
     assert.equal(await syncAvatars(m.env, m.repo), null)
     m.set(png(1))
     const secret = path.join(m.root, 'secret')
@@ -120,9 +130,9 @@ test('only real pictures of a sendable size, of bots Orca lists on this machine'
     const v = await teamView(m.env, m.repo)
     assert.equal(v.orcaBots.find((b) => b.name === 'Dinesh')!.on, 'orca-serve-01')
     // Laurie is still here; with every factory bot away this machine gets no scheduler.
-    assert.deepEqual(botsAway(await botStates(m.env)), { on: 'orca-serve-01', block: false })
+    assert.deepEqual(botsAway(await botStates(m.env)), { on: 'orca-serve-01', block: false, unreachable: false })
     fs.writeFileSync(path.join(m.root, 'unlisted.json'), JSON.stringify(['dinesh', 'laurie']))
-    assert.deepEqual(botsAway(await botStates(m.env)), { on: 'orca-serve-01', block: true })
+    assert.deepEqual(botsAway(await botStates(m.env)), { on: 'orca-serve-01', block: true, unreachable: false })
 
     // When Orca cannot be asked, no folder is taken for a bot.
     fs.writeFileSync(m.env.orca, '#!/bin/sh\nexit 1\n')
@@ -146,6 +156,75 @@ test('the worker sends pictures by itself, and refuses Go live where the bots ar
     await assert.rejects(worker.request('job.start', { repo: m.repo, kind: 'golive' }), /bots are on orca-serve-01/)
   } finally {
     await worker.deactivate()
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('nothing but the picture is published', async () => {
+  const m = await pushed()
+  try {
+    const secret = Buffer.from('GPS 47.6,-122.3')
+    m.set(Buffer.concat([png(1, chunk('eXIf', secret), chunk('tEXt', secret), chunk('iTXt', secret), chunk('zzZz', secret)), secret]))
+    assert.equal((await syncAvatars(m.env, m.repo))?.ok, true)
+    const sent = execFileSync('git', ['cat-file', 'blob', `${m.branches()[0]}:factory/avatars/dinesh.png`], { cwd: m.bare })
+    assert.ok(sent.equals(png(1)))
+    assert.equal(await syncAvatars(m.env, m.repo), null)
+  } finally {
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('cleans jpeg and webp too, keeps the turn, and refuses what does not parse', () => {
+  const secret = Buffer.from('SECRET')
+  const exif = (turn: number) => seg(0xe1, Buffer.concat([Buffer.from('Exif\0\0'), Buffer.from([0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, turn, 0, 0]), secret]))
+  const dirty = Buffer.concat([jpeg(seg(0xe0, secret), exif(1), seg(0xed, secret), seg(0xfe, secret)), secret])
+  assert.ok(cleanImage(dirty)!.data.equals(jpg))
+  const kept = cleanImage(jpeg(exif(6)))!.data
+  assert.ok(!kept.includes(secret) && kept.includes('Exif'))
+  assert.ok(cleanImage(kept)!.data.equals(kept))
+
+  const riff = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32LE(data.length)
+    return Buffer.concat([Buffer.from(type), len, data, Buffer.alloc(data.length & 1)])
+  }
+  const webp = (...c: Buffer[]) => riff('RIFF', Buffer.concat([Buffer.from('WEBP'), ...c]))
+  const frame = riff('VP8 ', Buffer.from([1, 2, 3]))
+  const x = (flags: number) => riff('VP8X', Buffer.from([flags, 0, 0, 0]))
+  const out = cleanImage(Buffer.concat([webp(x(0x3c), riff('ICCP', secret), frame, riff('EXIF', secret), riff('XMP ', secret)), secret]))!
+  assert.ok(out.data.equals(webp(x(0x10), frame)))
+
+  for (const bad of [png(1).subarray(0, -4), jpg.subarray(0, -2), webp(riff('EXIF', secret)), Buffer.from('not an image')]) assert.equal(cleanImage(bad), null)
+})
+
+test('bots on paired computers count, namesakes here do not stand in, and an unanswered server blocks', async () => {
+  const m = await pushed()
+  try {
+    m.set(png(1))
+    fs.writeFileSync(path.join(m.root, 'clients.json'), JSON.stringify([{ name: 'm1', bots: [{ id: 'c1', name: 'Dinesh' }] }]))
+    const two = await botStates(m.env)
+    const dinesh = two.find((b) => b.name === 'Dinesh')!
+    assert.deepEqual([dinesh.here, dinesh.on], [true, 'm1'])
+    assert.equal(await syncAvatars(m.env, m.repo), null)
+    // Only Laurie is here besides the namesake; take Laurie away and the namesake lifts nothing.
+    fs.writeFileSync(path.join(m.root, 'unlisted.json'), JSON.stringify(['laurie']))
+    assert.equal(botsAway(await botStates(m.env))?.block, true)
+
+    fs.rmSync(path.join(m.root, 'clients.json'))
+    fs.rmSync(path.join(m.root, 'unlisted.json'))
+    fs.writeFileSync(path.join(m.root, 'unreachable.json'), JSON.stringify([{ name: 'orca-serve-01' }]))
+    assert.deepEqual(botsAway(await botStates(m.env), ['orca-serve-01']), { on: 'orca-serve-01', block: true, unreachable: true })
+    await assert.rejects(botPrompt(m.env), /Could not reach orca-serve-01/)
+    assert.match((await teamView(m.env, m.repo)).botsProblem, /Could not reach orca-serve-01/)
+    assert.equal(await syncAvatars(m.env, m.repo), null)
+    const host = mockHost({ results: { 'project.list': { projects: [], truncated: false } } })
+    const worker = await mountWorker({ default: (orca) => activateWith(orca, m.env, 1_000_000) }, { host })
+    try {
+      await assert.rejects(worker.request('job.start', { repo: m.repo, kind: 'golive' }), /Could not reach orca-serve-01/)
+    } finally {
+      await worker.deactivate()
+    }
+  } finally {
     fs.rmSync(m.root, { recursive: true, force: true })
   }
 })

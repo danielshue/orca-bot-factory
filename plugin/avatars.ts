@@ -2,8 +2,10 @@
 // same ones. The machine a bot lives on proposes the picture set in its Orca, in a pull request like any other save.
 import { execFile } from 'node:child_process'
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { boardFrom, botNamed, oneAtATime, orcaBots, repoInfo, type Env } from './core'
+import { cleanImage, imageType, type Ext } from './image'
 import { exec, listSource, PATH, proposeFiles, source, type Kind } from './repo'
 
 const DIR = 'factory/avatars'
@@ -13,21 +15,13 @@ const FOLDER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/
 const AVATARS: Kind = { prefix: 'bot-factory/avatars-', allows: (f) => /^factory\/avatars\/[A-Za-z0-9][A-Za-z0-9_-]*\.(png|jpg|webp)$/.test(f) }
 /** A ref in this clone for each bot, at the picture last put in a pull request: a rejected one is not offered again. */
 const OFFERED = 'refs/bot-factory/offered/'
-const EXTS = ['png', 'jpg', 'webp'] as const
-type Ext = (typeof EXTS)[number]
-
-/** What the bytes are, whatever the file is called. */
-export function imageType(b: Buffer): Ext | null {
-  if (b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'png'
-  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpg'
-  if (b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp'
-  return null
-}
+const EXTS: readonly Ext[] = ['png', 'jpg', 'webp']
 
 const dataUrl = (b: Buffer, ext: Ext) => `data:image/${ext === 'jpg' ? 'jpeg' : ext};base64,${b.toString('base64')}`
 
-/** The picture uploaded for a bot that lives here: a real image file of a sendable size. Orca's mascots are not files. */
-function upload(home: string): { file: string; data: Buffer; ext: Ext } | null {
+/** The picture uploaded for a bot that lives here, without its metadata: a real image file of a sendable size. Orca's
+ *  mascots are not files. */
+function upload(home: string): { data: Buffer; ext: Ext } | null {
   try {
     if (!String(JSON.parse(fs.readFileSync(path.join(home, 'bot.json'), 'utf8')).avatar ?? '').startsWith('upload:')) return null
     for (const name of ['png', 'jpg', 'jpeg', 'webp']) {
@@ -35,9 +29,8 @@ function upload(home: string): { file: string; data: Buffer; ext: Ext } | null {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false })
       // Never through a link: what it points to would be published.
       if (!stat?.isFile() || stat.size > AVATAR_MAX) continue
-      const data = fs.readFileSync(file)
-      const ext = imageType(data)
-      if (ext) return { file, data, ext }
+      const clean = cleanImage(fs.readFileSync(file))
+      if (clean) return clean
     }
   } catch {
     /* unreadable: no picture */
@@ -78,7 +71,9 @@ export function syncAvatars(env: Env, repo: string, skip: (sig: string) => boole
   return oneAtATime(repo, async () => {
     const info = await repoInfo(repo)
     if (!info.ok || !info.installed) return null
-    const here = ((await orcaBots(env)) ?? []).filter((b) => !b.on && b.home && upload(b.home))
+    const listed = await orcaBots(env)
+    // A bot of this name elsewhere may be the factory's: its namesake here says nothing for it.
+    const here = (listed ?? []).filter((b) => !b.on && b.home && !listed!.some((x) => x.on && x.name.toLowerCase() === b.name.toLowerCase()) && upload(b.home))
     if (!here.length) return null
     const base = info.base ?? 'main'
     if ((await git(repo, ['fetch', '-q', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`])).code) return null
@@ -91,11 +86,17 @@ export function syncAvatars(env: Env, repo: string, skip: (sig: string) => boole
     const others = (m: Mine, names: string[]) => EXTS.map((e) => `${m.folder}.${e}`).filter((f) => names.includes(f) && `${DIR}/${f}` !== m.path)
     const onBase = await listSource(repo, { kind: 'repo', rev, baseSha: rev, base, slug: info.slug!, pending: null, ignored: [], blocked: '' }, DIR)
     const mine: Mine[] = []
-    for (const b of boardFrom(env, board.code ? null : board.out).board.bots) {
+    const bots = boardFrom(env, board.code ? null : board.out).board.bots
+    // With a server unanswered, a bot here may be a namesake of one there, unless the whole team is here.
+    if (listed!.unreachable.length && bots.some((b) => botNamed(listed!, b.name)?.on !== '')) return null
+    for (const b of bots) {
       const home = botNamed(here, b.name)?.home
       const pic = home && FOLDER.test(b.folder) ? upload(home) : null
       if (!pic) continue
-      const hashed = await git(repo, ['hash-object', '-w', '--no-filters', pic.file])
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-factory-picture-'))
+      fs.writeFileSync(path.join(tmp, 'picture'), pic.data)
+      const hashed = await git(repo, ['hash-object', '-w', '--no-filters', path.join(tmp, 'picture')])
+      fs.rmSync(tmp, { recursive: true, force: true })
       if (hashed.code) continue
       const m: Mine = { folder: b.folder, name: b.name, path: `${DIR}/${b.folder}.${pic.ext}`, data: pic.data, blob: hashed.out.trim() }
       const offered = await id(repo, OFFERED + m.folder)

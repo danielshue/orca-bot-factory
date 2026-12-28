@@ -242,7 +242,7 @@ function Configure() {
 }
 
 function soulWord(b: BotState): string {
-  if (b.on) return `on ${b.on}`
+  if (b.on) return b.here ? `here and on ${b.on}` : `on ${b.on}`
   if (!b.here) return 'not in Orca'
   return b.soul === 'factory' ? 'factory soul' : 'needs soul'
 }
@@ -273,7 +273,7 @@ function Bots() {
             Orca lets only you create bots. Copy this into any bot's chat: it offers {missing.length} card{missing.length > 1 ? 's' : ''}, and you press Create bot on each.
           </Text>
           <Row>
-            <Button size="sm" variant="outline" icon="bot" onPress={() => plugin.request('bots.prompt').then((r) => set(prompt, r.prompt))}>Show the prompt</Button>
+            <Button size="sm" variant="outline" icon="bot" onPress={() => call(() => plugin.request('bots.prompt')).then((r) => r && set(prompt, r.prompt))}>Show the prompt</Button>
           </Row>
           {read(prompt) ? <CodeView code={read(prompt)} language="text" wrap maxHeight="md" label="Prompt for a bot chat" /> : null}
         </Stack>
@@ -336,8 +336,8 @@ function GoLive() {
         ]} />
       ) : null}
       {away ? (
-        <Callout tone="warning" title={`The factory's bots are on ${away.on}`}>
-          {away.block ? `Go live in that Orca: a scheduler here would be a second one.` : `Some of them live there. Go live on one machine only.`}
+        <Callout tone="warning" title={away.unreachable ? `Could not reach ${away.on}` : `The factory's bots are on ${away.on}`}>
+          {away.unreachable ? `A bot that seems missing may live there. Go live once it answers.` : away.block ? `Go live in that Orca: a scheduler here would be a second one.` : `Some of them live there. Go live on one machine only.`}
         </Callout>
       ) : null}
       <Row gap="sm">

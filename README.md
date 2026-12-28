@@ -108,12 +108,13 @@ steps, for a repository Orca already knows.
 
 **Which bots exist, and where**, is what `orca bot list` says: a bot on a paired server shows as "on <server>", and a
 folder in `~/.orca/bots` that Orca does not list is ignored. Where all the factory's bots live elsewhere, **Go live** is
-off here, so there is no second scheduler.
+off here, so there is no second scheduler; a bot here that only shares a name with one elsewhere does not count. While a
+paired server does not answer and a factory bot seems missing, Go live and the prompt that creates bots are refused.
 
 **Bot pictures** travel through the repository. On the machine a factory bot lives on, a picture uploaded in Orca that
 differs from `factory/avatars/<folder>.png|jpg|webp` on the base branch is proposed in a pull request (by itself, within
-ten minutes; one open pull request is added to; up to 700 kB, real image files only; a rejected picture is not offered
-again). The Team panel on every machine shows the base branch's picture first, then this Orca's upload, then the
+ten minutes; one open pull request is added to; up to 700 kB, real image files only, published without EXIF, text or
+appended data; a rejected picture is not offered again). The Team panel on every machine shows the base branch's picture first, then this Orca's upload, then the
 plugin's. The setup panel shows no pictures: an Orca panel can only draw images shipped in the plugin.
 
 A second panel, **Bot Factory · Team**, shows the whole team at once and is its editor: one row per bot (its face, role

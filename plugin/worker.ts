@@ -6,7 +6,7 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  applySouls, botPrompt, botsAway, botStates, changeStation, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
+  applySouls, botPrompt, botsAway, botStates, changeStation, orcaBots, unsure, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
   saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, saveFactoryFile, teamView, updateReady, type ChatModel, type Editable, type Env, type Job, type JobKind, type Outcome
 } from './core'
 import { botAvatar, syncAvatars } from './avatars'
@@ -199,13 +199,14 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     if (info?.ok) await remember(repo)
     const version = pluginVersion(env)
     const state = info?.ok ? await stateDir(repo) : null
-    const bots = await botStates(env, info?.installed ? repo : undefined)
+    const listed = await orcaBots(env)
+    const bots = await botStates(env, info?.installed ? repo : undefined, undefined, undefined, listed)
     return {
       update: { version, ready: Boolean(info && updateReady(info, version)), auto: Boolean(state && (await autoRepos()).includes(state)) },
       repo: info,
       lines: lines(env),
       bots,
-      away: botsAway(bots),
+      away: botsAway(bots, listed?.unreachable),
       live: info?.installed ? await live(env, repo) : null,
       jobs: [...jobs.values()].filter((j) => j.repo === repo).slice(-6)
     }
@@ -245,8 +246,11 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     if (kind === 'install' && line && !lines(env).includes(line)) throw bad('unknown line')
     if (kind === 'install' && info.installed && !info.installed.managed) throw bad('this factory/ was not installed by Bot Factory; update it by hand')
     if (kind === 'golive' && (info.uncommitted || info.notPushed)) throw bad('commit and push factory/ first')
-    const away = kind === 'golive' ? botsAway(await botStates(env)) : null
-    if (away?.block) throw bad(`the factory's bots are on ${away.on}: go live there, a scheduler here would be a second one`)
+    if (kind === 'golive') {
+      const listed = await orcaBots(env)
+      const away = botsAway(await botStates(env, undefined, undefined, undefined, listed), listed?.unreachable)
+      if (away?.block) throw bad(away.unreachable ? unsure(away.on) : `the factory's bots are on ${away.on}: go live there, a scheduler here would be a second one`)
+    }
     return begin(repo, kind, line)
   })
 

@@ -38,7 +38,7 @@ export function makeMachine(): { env: Env; repo: string; root: string } {
 const read = (f, d) => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, f), 'utf8')) } catch { return d } }
 const dir = path.join(__dirname, 'home', '.orca', 'bots'), skip = read('unlisted.json', [])
 const bots = fs.readdirSync(dir).filter((d) => !skip.includes(d)).flatMap((d) => { const j = read(path.join('home', '.orca', 'bots', d, 'bot.json'), null); return j ? [{ id: j.id, name: j.name, agent: j.agent }] : [] })
-console.log(JSON.stringify({ ok: true, result: { bots: [...bots, ...read('remote.json', [])] } }))
+console.log(JSON.stringify({ ok: true, result: { bots: [...bots, ...read('remote.json', [])], clients: read('clients.json', []), unreachable: read('unreachable.json', []) } }))
 `)
   // A fake gh: one list of open pull requests in prs.json, and a log of what was asked of it.
   const gh = path.join(root, 'gh')

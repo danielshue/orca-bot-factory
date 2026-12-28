@@ -9,7 +9,7 @@ export type Overview = {
   lines: string[]
   bots: BotState[]
   /** Set when the factory's bots live on another server or computer. */
-  away: { on: string; block: boolean } | null
+  away: { on: string; block: boolean; unreachable: boolean } | null
   live: Live | null
   jobs: Job[]
   /** This plugin's version, whether the repository runs an older one, and whether it updates by itself. */

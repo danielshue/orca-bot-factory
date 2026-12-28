@@ -371,7 +371,7 @@
     else out.push(`<span class="pill ok" title="What the scheduler runs"><i></i>from origin/${esc(s.base)}</span>`)
     if (s.blocked) out.push(`<span class="pill bad" title="${esc(s.blocked)}"><i></i>cannot save: ${esc(s.blocked.slice(0, 90))}</span>`)
     if (v.localOverride) out.push(`<span class="pill warn" title="${esc(`An earlier save left a copy in ${v.localOverride}. The scheduler runs it until the base branch's table changes; delete the folder to run the base branch now.`)}"><i></i>an old local override is running</span>`)
-    if (v.botsProblem) out.push(`<span class="pill bad" title="${esc(v.botsProblem)}"><i></i>Orca's bot list could not be read</span>`)
+    if (v.botsProblem) out.push(`<span class="pill bad" title="${esc(v.botsProblem)}"><i></i>${esc(v.botsProblem)}</span>`)
     if (v.problems.length) out.push(`<span class="pill bad" title="${esc(v.problems.join('\n'))}"><i></i>${v.problems.length} problem${v.problems.length > 1 ? 's' : ''} in stations.tsv</span>`)
     return out.join(' ')
   }
