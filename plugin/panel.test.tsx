@@ -3,7 +3,7 @@ import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 
 const bots = ['Monica', 'Dinesh'].map((name, i) => ({
-  name, folder: name.toLowerCase(), role: i ? 'Builder' : 'Navigator', purpose: 'p', job: i ? 'Builds things.' : 'Shapes ideas.', coordinator: !i, home: i ? '/h/dinesh' : null, id: i ? 'dinesh' : null, agent: i ? 'claude' : null, soul: (i ? 'other' : 'none') as 'other' | 'none', stations: i ? ['build-opus'] : []
+  name, folder: name.toLowerCase(), role: i ? 'Builder' : 'Navigator', purpose: 'p', job: i ? 'Builds things.' : 'Shapes ideas.', coordinator: !i, here: Boolean(i), on: '', home: i ? '/h/dinesh' : null, id: i ? 'dinesh' : null, agent: i ? 'claude' : null, soul: (i ? 'other' : 'none') as 'other' | 'none', stations: i ? ['build-opus'] : []
 }))
 
 test('walks the steps for an installed, unpushed repo', async () => {
@@ -18,6 +18,7 @@ test('walks the steps for an installed, unpushed repo', async () => {
         bots,
         live: repo ? { automation: null, enabled: false, paused: false, lastTick: null } : null,
         jobs: [],
+        away: null,
         update: { version: '0.6.0', ready: false, auto: false }
       }),
       'file.get': () => ({ text: 'FACTORY_TZ="UTC"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'acme/app', pending: null, ignored: [], blocked: '' }, hash: 'h' }),

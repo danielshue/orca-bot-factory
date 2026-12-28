@@ -6,9 +6,10 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  applySouls, botPrompt, botStates, changeStation, checks, defaultEnv, EDITABLE, lines, live, openPanel, orcaAvatar, pluginVersion, getFactoryFile, repoInfo,
+  applySouls, botPrompt, botsAway, botStates, changeStation, orcaBots, unsure, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
   saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, saveFactoryFile, teamView, updateReady, type ChatModel, type Editable, type Env, type Job, type JobKind, type Outcome
 } from './core'
+import { botAvatar, syncAvatars } from './avatars'
 import { listNeeds, messages, needsOf, readBoard, type RepoNeeds } from './notify'
 
 const KINDS: JobKind[] = ['install', 'update', 'tests', 'github', 'golive']
@@ -23,6 +24,8 @@ const OFFERED = 'offered'
 const FIRST_LOOK_MS = 15_000
 /** Orca ends a panel request after 120 seconds at most; a save that takes longer goes on and is asked about. */
 const SAVE_WAIT_MS = 90_000
+/** Pictures that could not be proposed are tried again after this long, or once they change. */
+const AVATAR_RETRY_MS = 6 * 60 * 60_000
 const LOOK_MS = 10 * 60_000
 const bad = (message: string) => Object.assign(new Error(message), { code: 'invalid_params' })
 
@@ -136,6 +139,25 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     }
   }
 
+  /** Pictures set in Orca for bots that live here go to the repository, in one pull request. */
+  const failed = new Map<string, { sig: string; at: number }>()
+  const pictures = async (): Promise<void> => {
+    const seen = new Set<string>()
+    for (const repo of await knownRepos()) {
+      const state = await stateDir(repo)
+      if (!state || seen.has(state)) continue
+      seen.add(state)
+      const last = failed.get(state)
+      const r = await syncAvatars(env, repo, (sig) => sig === last?.sig && Date.now() - last.at < AVATAR_RETRY_MS)
+      if (!r) continue
+      if (r.ok) failed.delete(state)
+      else failed.set(state, { sig: r.sig, at: Date.now() })
+      say(`${path.basename(repo)}: ${r.ok ? 'bot pictures' : 'bot pictures not saved'}`, r.note.slice(0, 200))
+    }
+  }
+  let syncing: Promise<void> | null = null
+  const picturesOnce = () => (syncing ??= pictures().finally(() => (syncing = null)))
+
   let looking: Promise<RepoNeeds[]> | null = null
   const lookOnce = () => (looking ??= look().finally(() => (looking = null)))
   let following: Promise<void> | null = null
@@ -143,6 +165,7 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
   const watch = () => {
     void lookOnce().catch((e) => orca.log(`looking for what needs you failed: ${e instanceof Error ? e.message : String(e)}`))
     void followOnce().catch((e) => orca.log(`looking for a factory update failed: ${e instanceof Error ? e.message : String(e)}`))
+    void picturesOnce().catch((e) => orca.log(`saving bot pictures failed: ${e instanceof Error ? e.message : String(e)}`))
   }
 
   const saves = new Map<string, Outcome | null>()
@@ -176,11 +199,14 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     if (info?.ok) await remember(repo)
     const version = pluginVersion(env)
     const state = info?.ok ? await stateDir(repo) : null
+    const listed = await orcaBots(env)
+    const bots = await botStates(env, info?.installed ? repo : undefined, undefined, undefined, listed)
     return {
       update: { version, ready: Boolean(info && updateReady(info, version)), auto: Boolean(state && (await autoRepos()).includes(state)) },
       repo: info,
       lines: lines(env),
-      bots: botStates(env, info?.installed ? repo : undefined),
+      bots,
+      away: botsAway(bots, listed?.unreachable),
       live: info?.installed ? await live(env, repo) : null,
       jobs: [...jobs.values()].filter((j) => j.repo === repo).slice(-6)
     }
@@ -220,10 +246,15 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     if (kind === 'install' && line && !lines(env).includes(line)) throw bad('unknown line')
     if (kind === 'install' && info.installed && !info.installed.managed) throw bad('this factory/ was not installed by Bot Factory; update it by hand')
     if (kind === 'golive' && (info.uncommitted || info.notPushed)) throw bad('commit and push factory/ first')
+    if (kind === 'golive') {
+      const listed = await orcaBots(env)
+      const away = botsAway(await botStates(env, undefined, undefined, undefined, listed), listed?.unreachable)
+      if (away?.block) throw bad(away.unreachable ? unsure(away.on) : `the factory's bots are on ${away.on}: go live there, a scheduler here would be a second one`)
+    }
     return begin(repo, kind, line)
   })
 
-  orca.panels.handle('bots.prompt', async () => ({ prompt: botPrompt(env) }))
+  orca.panels.handle('bots.prompt', async () => ({ prompt: await botPrompt(env) }))
   orca.panels.handle('bots.applySouls', async () => applySouls(env))
 
   orca.panels.handle('team.get', async ({ repo }) => {
@@ -284,9 +315,10 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
   orca.panels.handle('bot.models', botModels)
 
   // One bot per request: together the pictures would pass the panel's size limit.
-  orca.panels.handle('bot.avatar', async ({ name }) => {
+  orca.panels.handle('bot.avatar', async ({ name, repo, folder }) => {
     if (typeof name !== 'string' || !name || name.length > 60) throw bad('name a bot')
-    return { avatar: orcaAvatar(env, name) }
+    const info = typeof repo === 'string' && repo ? await repoArg(repo) : null
+    return { avatar: await botAvatar(env, name, info ? { repo, base: info.base ?? 'main', folder: String(folder ?? '') } : null) }
   })
 
   orca.panels.handle('bot.setModel', async ({ name, model, effort }) => {

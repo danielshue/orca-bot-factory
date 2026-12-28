@@ -297,13 +297,14 @@
   // The picture set in Orca (asked once per bot, one request at a time), else the plugin's.
   let avatarQueue = Promise.resolve()
   function orcaAvatar(name) {
+    const b = state(name) || (S.d && S.d.board.bots.find((x) => x.name.toLowerCase() === String(name).toLowerCase()))
+    if (!b) return null
+    const folder = ((S.d && S.d.board.bots.find((x) => x.name.toLowerCase() === String(name).toLowerCase())) || b).folder
     const key = String(name).toLowerCase(), seen = S.avatars
     if (key in seen) return seen[key]
-    const b = state(name)
-    if (!b || !b.home) return null
     seen[key] = null
     avatarQueue = avatarQueue.then(async () => {
-      const r = await call('bot.avatar', { name: b.name }, 15000).catch(() => null)
+      const r = await call('bot.avatar', { name: b.name, repo: S.repo, folder }, 15000).catch(() => null)
       if (!r || !r.avatar || seen !== S.avatars) return
       seen[key] = r.avatar
       boardOnly()
@@ -338,7 +339,8 @@
   }
   function soulPill(name) {
     const b = state(name)
-    if (!b || !b.home) return '<span class="pill bad" title="Create a bot with this exact name in Orca (the setup panel, step 4)"><i></i>not in Orca</span>'
+    if (b && b.on) return `<span class="pill"><i></i>on ${esc(b.on)}</span>`
+    if (!b || !b.here) return '<span class="pill bad" title="Create a bot with this exact name in Orca (the setup panel, step 4)"><i></i>not in Orca</span>'
     return b.soul === 'factory' ? '' : '<span class="pill warn"><i></i>needs factory soul</span>'
   }
   function badKeys() {
@@ -369,6 +371,7 @@
     else out.push(`<span class="pill ok" title="What the scheduler runs"><i></i>from origin/${esc(s.base)}</span>`)
     if (s.blocked) out.push(`<span class="pill bad" title="${esc(s.blocked)}"><i></i>cannot save: ${esc(s.blocked.slice(0, 90))}</span>`)
     if (v.localOverride) out.push(`<span class="pill warn" title="${esc(`An earlier save left a copy in ${v.localOverride}. The scheduler runs it until the base branch's table changes; delete the folder to run the base branch now.`)}"><i></i>an old local override is running</span>`)
+    if (v.botsProblem) out.push(`<span class="pill bad" title="${esc(v.botsProblem)}"><i></i>${esc(v.botsProblem)}</span>`)
     if (v.problems.length) out.push(`<span class="pill bad" title="${esc(v.problems.join('\n'))}"><i></i>${v.problems.length} problem${v.problems.length > 1 ? 's' : ''} in stations.tsv</span>`)
     return out.join(' ')
   }
@@ -490,7 +493,7 @@
     }
     const rows = S.d.rows
     const working = S.d.board.bots.filter((b) => rows.some((r) => r.bot.toLowerCase() === b.name.toLowerCase())).length
-    const inOrca = S.d.board.bots.filter((b) => { const s = state(b.name); return s && s.home }).length
+    const inOrca = S.d.board.bots.filter((b) => { const s = state(b.name); return s && (s.here || s.on) }).length
     html += `<div class="stats">
       <div class="stat"><b>${S.d.board.bots.length}</b><span>bots · ${working} with stations</span></div>
       <div class="stat"><b>${rows.length}</b><span>stations · ${rows.filter((r) => r.chain === 'script:-').length} scripts</span></div>
@@ -613,7 +616,8 @@
   const chatOf = (id) => S.chat[id] || (S.chat[id] = { model: '', effort: '', busy: false, msg: '', bad: false })
   function chatField(b, st) {
     const label = 'Chat model in Orca'
-    if (!st || !st.home || !st.id) return field(label, '<div class="ro">Create the bot in Orca first (the setup panel, step 4).</div>')
+    if (st && st.on) return field(label, `<div class="ro">${esc(b.name)} is on ${esc(st.on)}: change its chat model there.</div>`)
+    if (!st || !st.here || !st.id) return field(label, '<div class="ro">Create the bot in Orca first (the setup panel, step 4).</div>')
     const c = chatOf(st.id), last = S.chatSet[st.id], agent = AGENTN[st.agent] || st.agent || 'its agent'
     // Model ids to offer: only those this bot's agent can run, its own stations' first.
     const mine = (r) => r.bot.toLowerCase() === b.name.toLowerCase()
@@ -668,7 +672,7 @@
     const n = S.d.rows.filter((r) => r.bot.toLowerCase() === b.name.toLowerCase()).length
     const mineRows = S.d.rows.filter((r) => r.bot.toLowerCase() === b.name.toLowerCase() && r.chain !== 'script:-')
     const st = state(b.name)
-    return `<header>${face(b.name)}<div style="flex:1;min-width:0"><b>${esc(b.name || 'New bot')}</b><div class="mu" style="font-size:11.5px">${n} station${n === 1 ? '' : 's'}${st && st.home ? ' · in Orca' : ' · not in Orca yet'}</div></div><button class="btn sm" data-act="close">Close</button></header>
+    return `<header>${face(b.name)}<div style="flex:1;min-width:0"><b>${esc(b.name || 'New bot')}</b><div class="mu" style="font-size:11.5px">${n} station${n === 1 ? '' : 's'}${st && st.on ? ` · on ${esc(st.on)}` : st && st.here ? ' · in Orca' : ' · not in Orca yet'}</div></div><button class="btn sm" data-act="close">Close</button></header>
       <div class="body">
         ${pickField()}
         ${field('Name', txt('b-name', b.name), 'The Orca bot that runs its stations has exactly this name. Renaming here moves its stations with it; rename the bot in Orca too.')}

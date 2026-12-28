@@ -2,25 +2,28 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
-import { openPanel, orcaAvatar } from './core'
+import { botAvatar } from './avatars'
+import { openPanel } from './core'
 import { makeMachine } from './fixture'
 
-test('takes a bot’s uploaded Orca picture, matched by name', () => {
+test('takes a bot’s uploaded Orca picture, matched by name', async () => {
   const { env, root } = makeMachine()
   try {
     const dir = path.join(env.home, '.orca', 'bots', 'gavin-9d7a')
     fs.mkdirSync(dir)
     const bot = (avatar: string) => fs.writeFileSync(path.join(dir, 'bot.json'), JSON.stringify({ id: 'g', name: 'Gavin', avatar }))
     bot('upload:2e53')
-    assert.equal(orcaAvatar(env, 'gavin'), null)
-    fs.writeFileSync(path.join(dir, 'avatar.png'), 'PNG')
-    assert.equal(orcaAvatar(env, 'gavin'), `data:image/png;base64,${Buffer.from('PNG').toString('base64')}`)
+    assert.equal(await botAvatar(env, 'gavin', null), null)
+    const chunk = (type: string) => Buffer.concat([Buffer.alloc(4), Buffer.from(type), Buffer.alloc(4)])
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR'), chunk('IDAT'), chunk('IEND')])
+    fs.writeFileSync(path.join(dir, 'avatar.png'), png)
+    assert.equal(await botAvatar(env, 'gavin', null), `data:image/png;base64,${png.toString('base64')}`)
     bot('mascot:B1')
-    assert.equal(orcaAvatar(env, 'Gavin'), null)
+    assert.equal(await botAvatar(env, 'Gavin', null), null)
     bot('upload:2e53')
     fs.writeFileSync(path.join(dir, 'avatar.png'), Buffer.alloc(700_001))
-    assert.equal(orcaAvatar(env, 'Gavin'), null)
-    assert.equal(orcaAvatar(env, 'Nobody'), null)
+    assert.equal(await botAvatar(env, 'Gavin', null), null)
+    assert.equal(await botAvatar(env, 'Nobody', null), null)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

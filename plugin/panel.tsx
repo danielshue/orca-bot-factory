@@ -242,14 +242,15 @@ function Configure() {
 }
 
 function soulWord(b: BotState): string {
-  if (!b.home) return 'not in Orca'
+  if (b.on) return b.here ? `here and on ${b.on}` : `on ${b.on}`
+  if (!b.here) return 'not in Orca'
   return b.soul === 'factory' ? 'factory soul' : 'needs soul'
 }
 
 function Bots() {
   const v = read(view)
   const bots = v?.bots ?? []
-  const missing = bots.filter((b) => !b.home)
+  const missing = bots.filter((b) => !b.here && !b.on)
   const lead = bots.find((b) => b.coordinator)
   const noSoul = bots.filter((b) => b.home && b.soul !== 'factory')
   return (
@@ -272,7 +273,7 @@ function Bots() {
             Orca lets only you create bots. Copy this into any bot's chat: it offers {missing.length} card{missing.length > 1 ? 's' : ''}, and you press Create bot on each.
           </Text>
           <Row>
-            <Button size="sm" variant="outline" icon="bot" onPress={() => plugin.request('bots.prompt').then((r) => set(prompt, r.prompt))}>Show the prompt</Button>
+            <Button size="sm" variant="outline" icon="bot" onPress={() => call(() => plugin.request('bots.prompt')).then((r) => r && set(prompt, r.prompt))}>Show the prompt</Button>
           </Row>
           {read(prompt) ? <CodeView code={read(prompt)} language="text" wrap maxHeight="md" label="Prompt for a bot chat" /> : null}
         </Stack>
@@ -318,6 +319,7 @@ function GoLive() {
   const installed = Boolean(info?.installed)
   const needPush = Boolean(info?.uncommitted || info?.notPushed)
   const on = Boolean(lv?.automation && lv.enabled)
+  const away = v?.away
   return (
     <Step n={6} title="Go live" state={!installed ? 'blocked' : on && !lv?.paused ? 'done' : needPush ? 'warn' : 'todo'}>
       {installed && needPush ? (
@@ -333,8 +335,13 @@ function GoLive() {
           { label: 'Last tick', value: lv.lastTick ?? '-' }
         ]} />
       ) : null}
+      {away ? (
+        <Callout tone="warning" title={away.unreachable ? `Could not reach ${away.on}` : `The factory's bots are on ${away.on}`}>
+          {away.unreachable ? `A bot that seems missing may live there. Go live once it answers.` : away.block ? `Go live in that Orca: a scheduler here would be a second one.` : `Some of them live there. Go live on one machine only.`}
+        </Callout>
+      ) : null}
       <Row gap="sm">
-        <Button icon="rocket" disabled={!installed || needPush || read(busy)} onPress={() => start('golive')}>{lv?.automation ? 'Set up again' : 'Go live'}</Button>
+        <Button icon="rocket" disabled={!installed || needPush || read(busy) || Boolean(away?.block)} onPress={() => start('golive')}>{lv?.automation ? 'Set up again' : 'Go live'}</Button>
         {lv?.automation ? (
           <Button variant="outline" icon={lv.paused ? 'play' : 'pause'} onPress={async () => {
             const r = await call(() => plugin.request('live.pause', { repo: read(repo), paused: !lv.paused }))
