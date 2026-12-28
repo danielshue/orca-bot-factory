@@ -13,6 +13,8 @@ export type Kind = { prefix: string; allows: (file: string) => boolean }
 const SETTINGS: Kind = { prefix: BRANCH_PREFIX, allows: (f) => ['factory/config.sh', 'factory/stations.tsv', 'factory/team.json'].includes(f) }
 const HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'pre-merge-commit', 'pre-push']
 const WORK = 'bot-factory-save-'
+/** A save has no issue to name. A repository whose PR text check wants one exempts a PR with this label. */
+const NO_ISSUE = 'no-issue-ref'
 /** A ref in this clone for each settings branch it pushed, at the commit it pushed. */
 const PUSHED = 'refs/bot-factory/pushed/'
 const MINUTE = 60_000
@@ -193,6 +195,28 @@ export async function source(gh: string, repo: string, base: string, slug: strin
   return src
 }
 
+/** Puts the label on a pull request of ours, where the repository has it. '' when it is on, else what to tell. */
+async function exempt(gh: string, repo: string, slug: string, number: number): Promise<string> {
+  const short = (r: { err: string; out: string }) => why(r).replace(/\s+/g, ' ').slice(-120)
+  // Adding a label a repository does not have would create it: look first.
+  const has = await exec(gh, ['api', `repos/${slug}/labels/${NO_ISSUE}`], repo, MINUTE)
+  if (has.code) return `The ${NO_ISSUE} label was not added (${/HTTP 404/.test(has.err) ? 'this repository has none' : short(has)}). `
+  const add = await exec(gh, ['api', '-X', 'POST', `repos/${slug}/issues/${number}/labels`, '-f', `labels[]=${NO_ISSUE}`], repo, MINUTE)
+  return add.code ? `The ${NO_ISSUE} label could not be added (${short(add)}). ` : ''
+}
+
+/** Labels the open pull requests of a kind that this clone pushed and nobody else has pushed to: ones opened before the
+ *  label was added, or whose labelling failed. */
+export async function exemptOpen(gh: string, repo: string, base: string, slug: string, prefix: string): Promise<string> {
+  let notes = ''
+  for (const c of (await candidates(gh, repo, slug, base, prefix)).filter((c) => c.number)) {
+    const mine = await git(repo, ['rev-parse', '-q', '--verify', PUSHED + c.branch])
+    if (mine.code || (await fetchBranch(repo, c.branch)).code || (await line(repo, ['rev-parse', `refs/remotes/origin/${c.branch}`])) !== mine.out.trim()) continue
+    notes += await exempt(gh, repo, slug, c.number)
+  }
+  return notes
+}
+
 export type Saved = { ok: true; pr: Pr | null; note: string } | { ok: false; problem: string }
 
 /** The safety limits that differ between two config.sh, a line each. */
@@ -342,12 +366,14 @@ export async function proposeFiles(
     if (open) {
       const r = await edit(open, limits)
       const stale = r.code ? ` Its description could not be updated (${why(r)}).` : ''
-      return { ok: true, pr: { number: open, url: src.pending!.url }, note: `Added to pull request #${open}. It applies after you merge it: ${src.pending!.url}${stale}${left}${warn}` }
+      const label = await exempt(gh, repo, src.slug, open)
+      return { ok: true, pr: { number: open, url: src.pending!.url }, note: `${label}Added to pull request #${open}. It applies after you merge it: ${src.pending!.url}${stale}${left}${warn}` }
     }
     const made = await exec(gh, ['pr', 'create', '--repo', src.slug, '--base', src.base, '--head', branch, '--title', title, '--body', describe(limits)], repo, MINUTE)
     const url = /https:\/\/\S+\/pull\/(\d+)/.exec(made.out)
     if (made.code || !url) return { ok: true, pr: null, note: `Pushed to ${branch}, but the pull request was not opened (${why(made)}). Open it: https://github.com/${src.slug}/compare/${src.base}...${branch}?expand=1${left}${warn}` }
-    return { ok: true, pr: { number: Number(url[1]), url: url[0] }, note: `Pull request #${url[1]} opened. It applies after you merge it: ${url[0]}${left}${warn}` }
+    const label = await exempt(gh, repo, src.slug, Number(url[1]))
+    return { ok: true, pr: { number: Number(url[1]), url: url[0] }, note: `${label}Pull request #${url[1]} opened. It applies after you merge it: ${url[0]}${left}${warn}` }
   } finally {
     await git(repo, ['worktree', 'remove', '--force', wt], 5 * MINUTE)
     fs.rmSync(tmp, { recursive: true, force: true })

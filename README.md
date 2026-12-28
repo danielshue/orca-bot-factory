@@ -149,7 +149,8 @@ refused if either file changed since you opened it.
 
 **The repository on GitHub is where these files live.** The Team view and step 3 read `factory/config.sh`,
 `stations.tsv` and `team.json` from a freshly fetched `origin/<base>`, and saving commits them to a
-`bot-factory/settings-…` branch and opens a pull request with `gh`. **A change applies once you merge it.** While that
+`bot-factory/settings-…` branch and opens a pull request with `gh`. **A change applies once you merge it.** Settings and picture pull requests get the `no-issue-ref` label where the repository has it (they have no
+issue to name); where it cannot be added the pull request is opened anyway and the note says so. While that
 pull request is open, the view includes it and further saves are added to it; a conflict with the base branch refuses
 the save. The base branch is never pushed to and your checkout is not touched (the commit is made in a temporary
 worktree, with the repository's own signing and hooks: generated hooks such as husky's `.husky/_` are taken from your
