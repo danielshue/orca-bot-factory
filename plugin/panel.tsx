@@ -95,7 +95,7 @@ async function save(): Promise<void> {
 function sourceWords(s: Source): string {
   if (s.blocked) return `Cannot save: ${s.blocked}`
   if (s.kind === 'checkout') return `factory/ is not on origin/${s.base} yet: this is your checkout's copy.`
-  return s.pending ? `From origin/${s.base} with the open pull request #${s.pending.number} (${s.pending.url}). Save adds to it.` : `From origin/${s.base}. Save opens a pull request; it applies after you merge it.`
+  return s.pending ? `From origin/${s.base} with ${s.pending.number ? `the open pull request #${s.pending.number}` : `the pushed branch ${s.pending.branch}, which has no pull request yet`} (${s.pending.url}). Save adds to it.` : `From origin/${s.base}. Save opens a pull request; it applies after you merge it.`
 }
 
 export function setup(ctx: PanelContext): void {

@@ -20,7 +20,7 @@ test('walks the steps for an installed, unpushed repo', async () => {
         jobs: [],
         update: { version: '0.6.0', ready: false, auto: false }
       }),
-      'file.get': () => ({ text: 'FACTORY_TZ="UTC"\n', source: { kind: 'repo', rev: 'r', base: 'main', slug: 'acme/app', pending: null, blocked: '' }, hash: 'h' }),
+      'file.get': () => ({ text: 'FACTORY_TZ="UTC"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'acme/app', pending: null, ignored: [], blocked: '' }, hash: 'h' }),
       'bots.prompt': () => ({ prompt: 'orca bot create --offer --name "Monica"' })
     }
   })

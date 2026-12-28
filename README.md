@@ -141,8 +141,10 @@ refused if either file changed since you opened it.
 `bot-factory/settings-…` branch and opens a pull request with `gh`. **A change applies once you merge it.** While that
 pull request is open, the view includes it and further saves are added to it; a conflict with the base branch refuses
 the save. The base branch is never pushed to and your checkout is not touched (the commit is made in a temporary
-worktree, with the repository's own signing and hooks; a pnpm repository with a commit hook gets `pnpm install` there
-first). `cursor:` models are accepted for
+worktree, with the repository's own signing and hooks: generated hooks such as husky's `.husky/_` are taken from your
+checkout, the packages are installed first when there are hooks, and a save is refused where the hooks cannot be run).
+Only a settings branch that changes nothing but these three files is added to. If opening the pull request fails, the
+next save adds to the same branch and tries again. `cursor:` models are accepted for
 repositories whose engine runs Cursor; the bundled `tick.sh` does not. Until `factory/` is on `origin/<base>`, saves write the checkout.
 Bot Metrics' canvas opens this panel, on one bot when you click its name.
 

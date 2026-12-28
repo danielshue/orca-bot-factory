@@ -1,9 +1,12 @@
 // Saving to the repository: read from origin, commit on a branch, one pull request; the checkout and main stay as they are.
 import * as fs from 'node:fs'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { changeStation, getFactoryFile, repoInfo, saveFactoryFile, saveTeam, startJob, stationProblems, teamView, type Env, type Job } from './core'
+import { changeStation, factorySource, getFactoryFile, repoInfo, saveFactoryFile, saveTeam, startJob, stationProblems, teamView, type Env, type Job } from './core'
 import { git, makeMachine } from './fixture'
+import { proposeFiles, readSource } from './repo'
+import { configValues, settingLines } from './team'
 import { activateWith } from './worker'
 
 /** A machine whose factory/ is on origin's main, as after Go live. */
@@ -91,6 +94,8 @@ test('refuses a stale read, a conflict with main, and says which safety limits c
     const limits = await save(m.env, m.repo, 'config.sh', (t) => t.replace(/^FACTORY_MAX_ROUNDS=\S*/m, 'FACTORY_MAX_ROUNDS=99'))
     assert.match(limits.note!, /Safety limits changed.*FACTORY_MAX_ROUNDS.*99/)
     assert.match(m.gh(), /Safety limits changed/)
+    // A second assignment below is what the shell uses.
+    assert.match((await save(m.env, m.repo, 'config.sh', (t) => t + 'export FACTORY_WIP_PRS=50\n')).note!, /FACTORY_WIP_PRS: 3 -> 50/)
 
     // main now changes the same line as the open pull request.
     m.elsewhere('factory/config.sh', (t) => t.replace(/^FACTORY_MAX_ROUNDS=\S*/m, 'FACTORY_MAX_ROUNDS=3'))
@@ -180,4 +185,103 @@ test('cursor rows are valid, and Python caches are not edits', async () => {
   } finally {
     fs.rmSync(m.root, { recursive: true, force: true })
   }
+})
+
+test('a base that moves while a save is under way is never reverted', async () => {
+  const m = await pushed()
+  try {
+    assert.equal((await save(m.env, m.repo, 'config.sh', (t) => t + '# one\n')).ok, true)
+    const src = await factorySource(m.env, m.repo)
+    const seen = (await readSource(m.repo, src, 'factory/config.sh'))!
+    m.elsewhere('factory/config.sh', (t) => t.replace('FACTORY_OWNER=', '# theirs\nFACTORY_OWNER='))
+    git(m.repo, 'fetch', '-q', 'origin')
+    assert.equal((await proposeFiles(m.env.gh!, m.repo, src, { 'factory/config.sh': seen + '# two\n' }, 't', 'b')).ok, true)
+    const [branch] = m.branches()
+    git(m.bare, 'fetch', '-q', '.', 'main')
+    const work = path.join(m.root, 'merged')
+    git(m.root, 'clone', '-q', m.bare, work)
+    git(work, '-c', 'user.name=o', '-c', 'user.email=o@o', 'merge', '-q', '--no-edit', `origin/${branch}`)
+    const merged = fs.readFileSync(path.join(work, 'factory', 'config.sh'), 'utf8')
+    assert.ok(merged.includes('# theirs') && merged.includes('# one') && merged.includes('# two'))
+  } finally {
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('runs generated and relative hooks in the temporary worktree, or refuses', async () => {
+  const m = await pushed()
+  try {
+    const hooks = path.join(m.repo, '.husky', '_')
+    git(m.repo, 'config', 'core.hooksPath', '.husky/_')
+    const tryIt = () => save(m.env, m.repo, 'config.sh', (t) => t + '# x\n')
+    // Set, but not there: nothing may be skipped.
+    assert.match((await tryIt()).problems[0], /not in your checkout/)
+    fs.mkdirSync(hooks, { recursive: true })
+    fs.writeFileSync(path.join(hooks, '.gitignore'), '*\n')
+    for (const name of ['pre-commit', 'commit-msg', 'pre-push']) {
+      fs.writeFileSync(path.join(hooks, name), `#!/bin/sh\necho ${name} said no >&2; exit 1\n`, { mode: 0o755 })
+      assert.match((await tryIt()).problems[0], new RegExp(`${name} said no`))
+      assert.deepEqual(m.branches(), [])
+      fs.rmSync(path.join(hooks, name))
+    }
+    git(m.repo, 'config', 'core.hooksPath', '../elsewhere')
+    assert.match((await tryIt()).problems[0], /make it an absolute path/)
+  } finally {
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('a settings branch that changes other files is left alone; a failed pull request is not doubled', async () => {
+  const m = await pushed()
+  try {
+    fs.writeFileSync(path.join(m.root, 'no-create'), '')
+    const first = await save(m.env, m.repo, 'config.sh', (t) => t + '# one\n')
+    assert.match(first.note!, /pull request was not opened[\s\S]*create refused/)
+    const [branch] = m.branches()
+    fs.rmSync(path.join(m.root, 'no-create'))
+    const second = await save(m.env, m.repo, 'config.sh', (t) => t + '# two\n')
+    assert.equal(second.pr?.number, 7, second.problems.join('\n'))
+    assert.deepEqual(m.branches(), [branch])
+    assert.ok(m.onBare(branch, 'config.sh').includes('# one\n# two'))
+
+    // Someone pushes another file to the pull request's branch.
+    const other = path.join(m.root, 'pusher')
+    git(m.root, 'clone', '-q', '-b', branch, m.bare, other)
+    fs.writeFileSync(path.join(other, 'package.json'), '{}\n')
+    git(other, 'add', 'package.json')
+    git(other, '-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-q', '-m', 'other')
+    git(other, 'push', '-q', 'origin', 'HEAD')
+    const theirs = git(m.bare, 'rev-parse', branch)
+    fs.writeFileSync(path.join(m.root, 'prs.json'), fs.readFileSync(path.join(m.root, 'prs.json'), 'utf8'))
+    const third = await save(m.env, m.repo, 'config.sh', (t) => t + '# three\n')
+    assert.equal(third.ok, true, third.problems.join('\n'))
+    assert.match(third.note!, /#7 also changes other files/)
+    assert.equal(git(m.bare, 'rev-parse', branch), theirs)
+    assert.equal(m.branches().length, 2)
+  } finally {
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('removes the worktree a killed save left behind', async () => {
+  const m = await pushed()
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-factory-save-2147483646-'))
+    git(m.repo, 'worktree', 'add', '-q', '--detach', path.join(dir, 'save'), 'HEAD')
+    assert.equal((await save(m.env, m.repo, 'config.sh', (t) => t + '# x\n')).ok, true)
+    assert.equal(git(m.repo, 'worktree', 'list').split('\n').length, 1)
+    assert.ok(!fs.existsSync(dir))
+  } finally {
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('safety limits are read as the shell reads them', () => {
+  const v = (t: string) => configValues(t, ['FACTORY_MAX_ROUNDS'])[0]?.value
+  assert.equal(v('FACTORY_MAX_ROUNDS=2\nFACTORY_MAX_ROUNDS=9\n'), '9')
+  assert.equal(v('FACTORY_MAX_ROUNDS=2\nexport FACTORY_MAX_ROUNDS=9 # FACTORY_MAX_ROUNDS=1\n'), '9')
+  assert.equal(v('FACTORY_MAX_ROUNDS=2\n  true; FACTORY_MAX_ROUNDS="7"\n'), '7')
+  assert.equal(v('FACTORY_MAX_ROUNDS=8\nFACTORY_MAX_ROUNDS="${FACTORY_MAX_ROUNDS:-2}"\n'), '8')
+  assert.equal(v(': "${FACTORY_MAX_ROUNDS:=4}"\n'), '4')
+  assert.equal(settingLines('FACTORY_MAX_ROUNDS=2\nunset FACTORY_MAX_ROUNDS\necho "$FACTORY_MAX_ROUNDS"\n', 'FACTORY_MAX_ROUNDS').length, 2)
 })

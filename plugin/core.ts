@@ -9,7 +9,7 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { exec, listSource, PATH, proposeFiles, readSource, source, type Pr, type Source } from './repo'
 import {
-  boardProblems, COLORS, columnOf, configValues, DEFAULT_COLUMNS, EFFORTS, editStation, hashText, jobOf, lineDiff, MODEL_LABELS, parseStations, rowProblems, SAFETY_KEYS,
+  boardProblems, COLORS, columnOf, configValues, DEFAULT_COLUMNS, EFFORTS, editStation, hashText, jobOf, lineDiff, MODEL_LABELS, parseStations, rowProblems, SAFETY_KEYS, settingLines,
   slug, STAGES, textDiff, writeTable, type Board, type Column, type DiffLine, type RowEdit, type Stage, type Station, type StationEdit
 } from './team'
 
@@ -259,9 +259,13 @@ async function store(env: Env, repo: string, src: Source, files: Partial<Record<
   const names = entries.map(([n]) => `factory/${n}`)
   const limits: string[] = []
   if (files['config.sh'] !== undefined) {
-    const was = new Map(configValues((await fileText(repo, src, 'config.sh')) ?? '', SAFETY_KEYS).map((v) => [v.key, v.value]))
-    const now = new Map(configValues(files['config.sh'], SAFETY_KEYS).map((v) => [v.key, v.value]))
-    for (const k of SAFETY_KEYS) if (was.get(k) !== now.get(k)) limits.push(`- ${k}: ${was.get(k) ?? '(unset)'} -> ${now.get(k) ?? '(unset)'}`)
+    const was = (await fileText(repo, src, 'config.sh')) ?? ''
+    const now = files['config.sh']
+    for (const k of [...SAFETY_KEYS, 'FACTORY_PROTECT_BRANCH', 'FACTORY_PROTECT_ADMINS']) {
+      if (JSON.stringify(settingLines(was, k)) === JSON.stringify(settingLines(now, k))) continue
+      const [a, b] = [was, now].map((t) => configValues(t, [k])[0]?.value ?? '(unset)')
+      limits.push(a === b ? `- ${k}: the lines that set it changed (it reads as ${a})` : `- ${k}: ${a} -> ${b}`)
+    }
   }
   const body = [`Saved from the Bot Factory panel: ${names.join(', ')}. It applies once this is merged.`, ...(limits.length ? ['', '**Safety limits changed:**', ...limits] : [])].join('\n')
   const r = await proposeFiles(env.gh ?? 'gh', repo, src, Object.fromEntries(entries.map(([n, t]) => [`factory/${n}`, t])), `Bot Factory: change ${names.join(', ')}`, body)

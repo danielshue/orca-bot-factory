@@ -160,16 +160,29 @@ export function hashText(text: string): string {
 /** The safety limits of config.sh the Team view shows but never edits (only the owner changes them, by hand). */
 export const SAFETY_KEYS = ['FACTORY_MAX_ROUNDS', 'FACTORY_PROTECTED_PATHS', 'FACTORY_WIP_PRS', 'FACTORY_WIP_OPUS', 'FACTORY_WIP_SONNET', 'FACTORY_TZ'] as const
 
-/** `KEY="value"` / `KEY=value` / `KEY="${KEY:-value}"` lines of config.sh, for the keys asked. */
+/** A line of shell without its comment. */
+const code = (l: string) => l.replace(/("[^"]*"|'[^']*')|(^|\s)#.*$/g, (_, quoted) => quoted ?? '').trim()
+
+/** The lines of config.sh that set or unset a key, in order. */
+export function settingLines(text: string, key: string): string[] {
+  const sets = new RegExp(`(^|[^\\w$])${key}\\+?=|\\$\\{${key}:?=|\\b(unset|read|mapfile|printf\\s+-v)\\b.*\\b${key}\\b`)
+  return text.split('\n').map(code).filter((l) => sets.test(l))
+}
+
+/** The value the shell ends up with for the keys asked: the last assignment wins, `export KEY=` included, and
+ *  `KEY="${KEY:-value}"` keeps a value set above it. */
 export function configValues(text: string, keys: readonly string[]): { key: string; value: string }[] {
   const out: { key: string; value: string }[] = []
   for (const k of keys) {
-    const m = new RegExp(`^${k}=("[^"]*"|\\S*)`, 'm').exec(text)
-    if (!m) continue
-    let v = m[1].replace(/^"|"$/g, '')
-    const d = /^\$\{[A-Z_]+:-(.*)\}$/.exec(v)
-    if (d) v = d[1]
-    out.push({ key: k, value: v })
+    const assign = new RegExp(`(?:^|[;&|({]|\\bthen\\b|\\bdo\\b|\\belse\\b|\\b(?:export|readonly|declare|typeset|local)\\b[^;&|]*?\\s)\\s*${k}=("[^"]*"|'[^']*'|[^\\s;&|)}]*)|\\$\\{(${k}:?=[^}]*)\\}`, 'g')
+    let value: string | undefined
+    for (const l of settingLines(text, k))
+      for (const m of l.matchAll(assign)) {
+        const v = m[2] ? `\${${m[2]}}` : m[1].replace(/^(["'])(.*)\1$/, '$2')
+        const d = /^\$\{([A-Za-z_]\w*):?[-=](.*)\}$/.exec(v)
+        value = !d ? v : d[1] === k && value ? value : d[2]
+      }
+    if (value !== undefined) out.push({ key: k, value })
   }
   return out
 }
