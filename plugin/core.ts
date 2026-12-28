@@ -244,6 +244,17 @@ function oneAtATime<T>(repo: string, work: () => Promise<T>): Promise<T> {
   return next
 }
 
+/** The safety limits one config.sh sets differently from another. */
+function limitChanges(was: string, now: string): string[] {
+  const out: string[] = []
+  for (const k of [...SAFETY_KEYS, 'FACTORY_PROTECT_BRANCH', 'FACTORY_PROTECT_ADMINS']) {
+    if (JSON.stringify(settingLines(was, k)) === JSON.stringify(settingLines(now, k))) continue
+    const [a, b] = [was, now].map((t) => (configValues(t, [k])[0]?.value ?? '(unset)').replace(/\s+/g, ' '))
+    out.push(a === b ? `- ${k}: the lines that set it changed (it reads as ${a})` : `- ${k}: ${a} -> ${b}`)
+  }
+  return out
+}
+
 /** Puts changed factory files where the source says they live. */
 async function store(env: Env, repo: string, src: Source, files: Partial<Record<Editable | typeof BOARD_FILE, string>>): Promise<Outcome> {
   const entries = Object.entries(files) as [string, string][]
@@ -257,21 +268,9 @@ async function store(env: Env, repo: string, src: Source, files: Partial<Record<
     return { ok: true, problems: [], pr: null, note: `Saved in your checkout: factory/ is not on origin/${src.base} yet. Commit and push it.` }
   }
   const names = entries.map(([n]) => `factory/${n}`)
-  const limits: string[] = []
-  if (files['config.sh'] !== undefined) {
-    const was = (await fileText(repo, src, 'config.sh')) ?? ''
-    const now = files['config.sh']
-    for (const k of [...SAFETY_KEYS, 'FACTORY_PROTECT_BRANCH', 'FACTORY_PROTECT_ADMINS']) {
-      if (JSON.stringify(settingLines(was, k)) === JSON.stringify(settingLines(now, k))) continue
-      const [a, b] = [was, now].map((t) => configValues(t, [k])[0]?.value ?? '(unset)')
-      limits.push(a === b ? `- ${k}: the lines that set it changed (it reads as ${a})` : `- ${k}: ${a} -> ${b}`)
-    }
-  }
-  const body = [`Saved from the Bot Factory panel: ${names.join(', ')}. It applies once this is merged.`, ...(limits.length ? ['', '**Safety limits changed:**', ...limits] : [])].join('\n')
-  const r = await proposeFiles(env.gh ?? 'gh', repo, src, Object.fromEntries(entries.map(([n, t]) => [`factory/${n}`, t])), `Bot Factory: change ${names.join(', ')}`, body)
+  const r = await proposeFiles(env.gh ?? 'gh', repo, src, Object.fromEntries(entries.map(([n, t]) => [`factory/${n}`, t])), `Bot Factory: change ${names.join(', ')}`, limitChanges)
   if (!r.ok) return { ok: false, problems: [r.problem] }
-  const warn = limits.length ? ` Safety limits changed, check them in the pull request: ${limits.map((l) => l.slice(2)).join('; ')}.` : ''
-  return { ok: true, problems: [], pr: r.pr, note: r.note + warn }
+  return { ok: true, problems: [], pr: r.pr, note: r.note }
 }
 
 /** The Configure step's save. `hash` is the fingerprint of the text the panel read. */

@@ -195,7 +195,7 @@ test('a base that moves while a save is under way is never reverted', async () =
     const seen = (await readSource(m.repo, src, 'factory/config.sh'))!
     m.elsewhere('factory/config.sh', (t) => t.replace('FACTORY_OWNER=', '# theirs\nFACTORY_OWNER='))
     git(m.repo, 'fetch', '-q', 'origin')
-    assert.equal((await proposeFiles(m.env.gh!, m.repo, src, { 'factory/config.sh': seen + '# two\n' }, 't', 'b')).ok, true)
+    assert.equal((await proposeFiles(m.env.gh!, m.repo, src, { 'factory/config.sh': seen + '# two\n' }, 't', () => [])).ok, true)
     const [branch] = m.branches()
     git(m.bare, 'fetch', '-q', '.', 'main')
     const work = path.join(m.root, 'merged')
@@ -252,12 +252,43 @@ test('a settings branch that changes other files is left alone; a failed pull re
     git(other, '-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-q', '-m', 'other')
     git(other, 'push', '-q', 'origin', 'HEAD')
     const theirs = git(m.bare, 'rev-parse', branch)
-    fs.writeFileSync(path.join(m.root, 'prs.json'), fs.readFileSync(path.join(m.root, 'prs.json'), 'utf8'))
     const third = await save(m.env, m.repo, 'config.sh', (t) => t + '# three\n')
     assert.equal(third.ok, true, third.problems.join('\n'))
-    assert.match(third.note!, /#7 also changes other files/)
+    assert.match(third.note!, /pull request #7 \(this machine did not push what is on it\)/)
     assert.equal(git(m.bare, 'rev-parse', branch), theirs)
     assert.equal(m.branches().length, 2)
+
+    // Even as pushed from here, a branch that changes other files is not added to.
+    const second_ = m.branches().find((b) => b !== branch)!
+    git(other, 'fetch', '-q', 'origin')
+    git(other, 'checkout', '-q', second_)
+    fs.writeFileSync(path.join(other, 'package.json'), '{}\n')
+    git(other, 'add', 'package.json')
+    git(other, '-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-q', '-m', 'other')
+    git(other, 'push', '-q', 'origin', 'HEAD')
+    git(m.repo, 'fetch', '-q', 'origin')
+    git(m.repo, 'update-ref', `refs/bot-factory/pushed/${second_}`, `refs/remotes/origin/${second_}`)
+    assert.match((await save(m.env, m.repo, 'config.sh', (t) => t + '# four\n')).note!, /#7 \(it also changes other files\)/)
+  } finally {
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('a settings branch someone else pushed is not adopted', async () => {
+  const m = await pushed()
+  try {
+    const other = path.join(m.root, 'someone')
+    git(m.root, 'clone', '-q', m.bare, other)
+    fs.appendFileSync(path.join(other, 'factory', 'config.sh'), '# planted\n')
+    git(other, '-c', 'user.name=o', '-c', 'user.email=o@o', 'commit', '-q', '-am', 'planted')
+    git(other, 'push', '-q', 'origin', 'HEAD:refs/heads/bot-factory/settings-99999999999999999')
+    const seen = await getFactoryFile(m.env, m.repo, 'config.sh')
+    assert.ok(!seen.text!.includes('planted'))
+    const r = await save(m.env, m.repo, 'config.sh', (t) => t + '# mine\n')
+    assert.equal(r.ok, true, r.problems.join('\n'))
+    assert.match(r.note!, /branch bot-factory\/settings-9+ \(this machine did not push what is on it\)/)
+    const made = m.branches().find((b) => !b.endsWith('99999999999999999'))!
+    assert.ok(!m.onBare(made, 'config.sh').includes('planted'))
   } finally {
     fs.rmSync(m.root, { recursive: true, force: true })
   }
@@ -284,4 +315,56 @@ test('safety limits are read as the shell reads them', () => {
   assert.equal(v('FACTORY_MAX_ROUNDS=8\nFACTORY_MAX_ROUNDS="${FACTORY_MAX_ROUNDS:-2}"\n'), '8')
   assert.equal(v(': "${FACTORY_MAX_ROUNDS:=4}"\n'), '4')
   assert.equal(settingLines('FACTORY_MAX_ROUNDS=2\nunset FACTORY_MAX_ROUNDS\necho "$FACTORY_MAX_ROUNDS"\n', 'FACTORY_MAX_ROUNDS').length, 2)
+})
+
+test('the pull request names every safety limit its branch changes, whichever save made it', async () => {
+  const m = await pushed()
+  try {
+    const body = () => fs.readFileSync(path.join(m.root, 'body'), 'utf8')
+    const flag = (name: string, on: boolean) => (on ? fs.writeFileSync(path.join(m.root, name), '') : fs.rmSync(path.join(m.root, name)))
+    const rounds = (n: number) => (t: string) => t.replace(/^FACTORY_MAX_ROUNDS=\S*/m, `FACTORY_MAX_ROUNDS=${n}`)
+    // The pull request fails to open on the save that raises the limit; a harmless save opens it.
+    flag('no-create', true)
+    assert.match((await save(m.env, m.repo, 'config.sh', rounds(99))).note!, /not opened[\s\S]*FACTORY_MAX_ROUNDS: \S+ -> 99/)
+    fs.rmSync(path.join(m.root, 'body'))
+    flag('no-create', false)
+    assert.match((await save(m.env, m.repo, 'config.sh', (t) => t + '# harmless\n')).note!, /FACTORY_MAX_ROUNDS: \S+ -> 99/)
+    assert.match(body(), /Safety limits changed[\s\S]*FACTORY_MAX_ROUNDS: \S+ -> 99/)
+
+    // A later save to the open pull request rewrites the description.
+    assert.equal((await save(m.env, m.repo, 'config.sh', (t) => t + 'export FACTORY_WIP_PRS=50\n')).ok, true)
+    assert.match(body(), /FACTORY_MAX_ROUNDS[\s\S]*FACTORY_WIP_PRS: \S+ -> 50/)
+
+    // No warning can be written: a limit change is not pushed.
+    const [branch] = m.branches()
+    const head = git(m.bare, 'rev-parse', branch)
+    flag('no-edit', true)
+    assert.match((await save(m.env, m.repo, 'config.sh', rounds(100))).problems[0], /nothing was pushed[\s\S]*edit refused/)
+    assert.equal(git(m.bare, 'rev-parse', branch), head)
+    flag('no-edit', false)
+
+    // A limit put back leaves the description.
+    assert.equal((await save(m.env, m.repo, 'config.sh', rounds(2))).ok, true)
+    assert.doesNotMatch(body(), /MAX_ROUNDS/)
+  } finally {
+    fs.rmSync(m.root, { recursive: true, force: true })
+  }
+})
+
+test('a change on any line of a safety limit is reported', () => {
+  const differs = (a: string, b: string) => assert.notDeepEqual(settingLines(a, 'FACTORY_PROTECTED_PATHS'), settingLines(b, 'FACTORY_PROTECTED_PATHS'), a)
+  for (const t of [
+    'FACTORY_PROTECTED_PATHS="factory/\n  tools/x\n  .github/"  # safety\n',
+    "FACTORY_PROTECTED_PATHS='factory/\ntools/x'\n",
+    'FACTORY_PROTECTED_PATHS="${FACTORY_PROTECTED_PATHS:-factory/\ntools/x}"\n',
+    'FACTORY_PROTECTED_PATHS=factory/\\\ntools/x\n',
+    'FACTORY_PROTECTED_PATHS=(\n  factory/\n  tools/x\n)\n',
+    'FACTORY_PROTECTED_PATHS=$(cat <<EOF\nfactory/\ntools/x\nEOF\n)\n',
+    'read -r FACTORY_PROTECTED_PATHS <<EOF\ntools/x\nEOF\n'
+  ])
+    differs(t, t.replace('tools/x', 'other'))
+  const v = configValues('FACTORY_PROTECTED_PATHS="factory/\n .github/"\nFACTORY_WIP_PRS=3 # it\'s fine\n', ['FACTORY_PROTECTED_PATHS', 'FACTORY_WIP_PRS'])
+  assert.deepEqual(v.map((x) => x.value), ['factory/\n .github/', '3'])
+  // A comment or an unrelated line is no change.
+  assert.deepEqual(settingLines("# don't\nFACTORY_WIP_PRS=3\nX=1\n", 'FACTORY_WIP_PRS'), ['FACTORY_WIP_PRS=3'])
 })

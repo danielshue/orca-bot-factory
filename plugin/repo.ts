@@ -12,6 +12,8 @@ export const BRANCH_PREFIX = 'bot-factory/settings-'
 const FILES = ['factory/config.sh', 'factory/stations.tsv', 'factory/team.json']
 const HOOKS = ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'pre-merge-commit', 'pre-push']
 const WORK = 'bot-factory-save-'
+/** A ref in this clone for each settings branch it pushed, at the commit it pushed. */
+const PUSHED = 'refs/bot-factory/pushed/'
 const MINUTE = 60_000
 
 export type Pr = { number: number; url: string }
@@ -26,8 +28,8 @@ export type Source = {
   baseSha: string
   /** The branch of earlier saves (number 0: pushed, but it has no pull request yet); what is shown includes it. */
   pending: (Pr & { branch: string; head: string }) | null
-  /** Open settings pull requests that are not added to, because they change other files too. */
-  ignored: number[]
+  /** Settings branches that are not added to, each with why. */
+  ignored: string[]
   /** Why a save would be refused now, '' when it would not. */
   blocked: string
 }
@@ -159,14 +161,23 @@ export async function source(gh: string, repo: string, base: string, slug: strin
     return fetched.code ? src : { ...src, kind: 'checkout', rev: '' }
   try {
     for (const c of await candidates(gh, repo, slug, base)) {
-      const got = await fetchBranch(repo, c.branch)
-      if (got.code) return { ...src, blocked: `could not fetch ${c.branch}: ${why(got)}` }
-      const head = await line(repo, ['rev-parse', `refs/remotes/origin/${c.branch}`])
-      // Saving to a branch runs hooks and installs packages on its files: only one that changes nothing else.
+      // Saving to a branch runs hooks and installs packages on its files, and puts its changes forward as the owner's:
+      // only one this clone pushed, still as it pushed it.
+      const mine = await git(repo, ['rev-parse', '-q', '--verify', PUSHED + c.branch])
+      let head = ''
+      if (!mine.code) {
+        const got = await fetchBranch(repo, c.branch)
+        if (got.code) return { ...src, blocked: `could not fetch ${c.branch}: ${why(got)}` }
+        head = await line(repo, ['rev-parse', `refs/remotes/origin/${c.branch}`])
+      }
+      if (mine.code || head !== mine.out.trim()) {
+        src.ignored.push(`${named(c)} (this machine did not push what is on it)`)
+        continue
+      }
       const changed = await git(repo, ['diff', '--name-only', '--no-renames', '-z', `${src.baseSha}...${head}`])
       const names = changed.out.split('\0').filter(Boolean)
       if (changed.code || !names.every((f) => FILES.includes(f))) {
-        if (c.number) src.ignored.push(c.number)
+        src.ignored.push(`${named(c)} (it also changes other files)`)
         continue
       }
       if (!names.length) continue
@@ -182,6 +193,9 @@ export async function source(gh: string, repo: string, base: string, slug: strin
 }
 
 export type Saved = { ok: true; pr: Pr | null; note: string } | { ok: false; problem: string }
+
+/** The safety limits that differ between two config.sh, a line each. */
+export type Limits = (before: string, after: string) => string[]
 
 type Ran = { code: number; out: string; err: string }
 
@@ -250,7 +264,7 @@ async function dropStale(repo: string): Promise<void> {
 
 /** Commits `files` (path in the repository → text) and puts them in a pull request against the base branch. The work
  *  happens in a temporary worktree; commit and push run with the repository's own settings, signing and hooks. */
-export async function proposeFiles(gh: string, repo: string, src: Source, files: Record<string, string>, title: string, body: string): Promise<Saved> {
+export async function proposeFiles(gh: string, repo: string, src: Source, files: Record<string, string>, title: string, limitsOf: Limits): Promise<Saved> {
   if (src.blocked) return { ok: false, problem: src.blocked }
   await dropStale(repo)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `${WORK}${process.pid}-`))
@@ -281,16 +295,39 @@ export async function proposeFiles(gh: string, repo: string, src: Source, files:
     if (!(await git(wt, ['diff', '--cached', '--quiet'])).code) return no('nothing changed')
     const commit = await git(wt, ['commit', '-q', '-m', title], 10 * MINUTE)
     if (commit.code) return fail('could not commit (commit signing or a commit hook failed on this machine)', commit)
+    // The pull request speaks for the whole branch, not for this save: compare what it will hold with the base.
+    const config = async (c: string) => (await git(wt, ['cat-file', 'blob', `${c}:factory/config.sh`])).out
+    const base = await config(src.baseSha)
+    const limits = limitsOf(base, await config('HEAD'))
+    const names = (await line(wt, ['diff', '--name-only', src.baseSha, 'HEAD'])).split('\n').filter(Boolean)
+    const describe = (l: string[]) => [`Saved from the Bot Factory panel: ${names.join(', ')}. It applies once this is merged.`, ...(l.length ? ['', '**Safety limits changed:**', ...l] : [])].join('\n')
+    const edit = (n: number, l: string[]) => exec(gh, ['api', '-X', 'PATCH', `repos/${src.slug}/pulls/${n}`, '-f', `body=${describe(l)}`], repo, MINUTE)
+    const open = src.pending?.number
+    if (open) {
+      // Before the push, warn about the old and the new limits, so the pull request never holds one it does not name.
+      const both = [...new Set([...limitsOf(base, await config(src.pending!.head)), ...limits])]
+      if (both.length) {
+        const r = await edit(open, both)
+        if (r.code && limits.length) return fail(`could not write the safety-limit warning into pull request #${open}, so nothing was pushed`, r)
+      }
+    }
+    const warn = limits.length ? ` Safety limits changed, check them in the pull request: ${limits.map((l) => l.slice(2)).join('; ')}.` : ''
     const branch = src.pending?.branch ?? `${BRANCH_PREFIX}${new Date().toISOString().replace(/\D/g, '').slice(0, 17)}`
     // A push hook may run the repository's whole check first.
     const push = await git(wt, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`], 60 * MINUTE)
     if (push.code) return fail(`could not push ${branch} (origin refused it, or a push hook failed)`, push)
-    const left = src.ignored.length ? ` Pull request ${src.ignored.map((n) => `#${n}`).join(', ')} also changes other files, so it was left alone.` : ''
-    if (src.pending?.number) return { ok: true, pr: { number: src.pending.number, url: src.pending.url }, note: `Added to pull request #${src.pending.number}. It applies after you merge it: ${src.pending.url}` }
-    const made = await exec(gh, ['pr', 'create', '--repo', src.slug, '--base', src.base, '--head', branch, '--title', title, '--body', body], repo, MINUTE)
+    // Without this the next save starts a new branch, which is the safe side.
+    await git(wt, ['update-ref', PUSHED + branch, 'HEAD'])
+    const left = src.ignored.length ? ` Left alone, not added to: ${src.ignored.join('; ')}.` : ''
+    if (open) {
+      const r = await edit(open, limits)
+      const stale = r.code ? ` Its description could not be updated (${why(r)}).` : ''
+      return { ok: true, pr: { number: open, url: src.pending!.url }, note: `Added to pull request #${open}. It applies after you merge it: ${src.pending!.url}${stale}${left}${warn}` }
+    }
+    const made = await exec(gh, ['pr', 'create', '--repo', src.slug, '--base', src.base, '--head', branch, '--title', title, '--body', describe(limits)], repo, MINUTE)
     const url = /https:\/\/\S+\/pull\/(\d+)/.exec(made.out)
-    if (made.code || !url) return { ok: true, pr: null, note: `Pushed to ${branch}, but the pull request was not opened (${why(made)}). Open it: https://github.com/${src.slug}/compare/${src.base}...${branch}?expand=1${left}` }
-    return { ok: true, pr: { number: Number(url[1]), url: url[0] }, note: `Pull request #${url[1]} opened. It applies after you merge it: ${url[0]}${left}` }
+    if (made.code || !url) return { ok: true, pr: null, note: `Pushed to ${branch}, but the pull request was not opened (${why(made)}). Open it: https://github.com/${src.slug}/compare/${src.base}...${branch}?expand=1${left}${warn}` }
+    return { ok: true, pr: { number: Number(url[1]), url: url[0] }, note: `Pull request #${url[1]} opened. It applies after you merge it: ${url[0]}${left}${warn}` }
   } finally {
     await git(repo, ['worktree', 'remove', '--force', wt], 5 * MINUTE)
     fs.rmSync(tmp, { recursive: true, force: true })
