@@ -1,9 +1,9 @@
-// The panel over stand-in worker answers: the six steps, the bot prompt, and Go live held back.
+// The panel over stand-in worker answers: the six steps, the bot team, and Go live held back.
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 
 const bots = ['Monica', 'Dinesh'].map((name, i) => ({
-  name, folder: name.toLowerCase(), role: i ? 'Builder' : 'Navigator', purpose: 'p', job: i ? 'Builds things.' : 'Shapes ideas.', coordinator: !i, here: Boolean(i), on: '', home: i ? '/h/dinesh' : null, id: i ? 'dinesh' : null, agent: i ? 'claude' : null, soul: (i ? 'other' : 'none') as 'other' | 'none', stations: i ? ['build-opus'] : []
+  name, folder: name.toLowerCase(), role: i ? 'Builder' : 'Navigator', purpose: 'p', job: i ? 'Builds things.' : 'Shapes ideas.', coordinator: !i, here: Boolean(i), on: '', home: i ? '/h/dinesh' : null, id: i ? 'dinesh' : null, agent: i ? 'claude' : null, about: i ? 'Builds things.' : '', stations: i ? ['build-opus'] : []
 }))
 
 test('walks the steps for an installed, unpushed repo', async () => {
@@ -21,8 +21,7 @@ test('walks the steps for an installed, unpushed repo', async () => {
         away: null,
         update: { version: '0.6.0', ready: false, auto: false }
       }),
-      'file.get': () => ({ text: 'FACTORY_TZ="UTC"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'acme/app', pending: null, ignored: [], blocked: '' }, hash: 'h' }),
-      'bots.prompt': () => ({ prompt: 'orca bot create --offer --name "Monica"' })
+      'file.get': () => ({ text: 'FACTORY_TZ="UTC"\n', source: { kind: 'repo', rev: 'r', baseSha: 'r', base: 'main', slug: 'acme/app', pending: null, ignored: [], blocked: '' }, hash: 'h' })
     }
   })
   const view = await mount(panel, { host })
@@ -32,8 +31,8 @@ test('walks the steps for an installed, unpushed repo', async () => {
     assert.ok(s.includes(t), `${t} missing from:\n${s}`)
   assert.ok(view.find({ text: /only need to talk to Monica, the coordinator/ }))
   assert.equal(view.valueOf({ label: 'config.sh contents' }), 'FACTORY_TZ="UTC"\n')
-  await view.press({ text: 'Show the prompt' })
-  assert.ok(view.find({ text: /bot create --offer/ }))
+  assert.ok(view.find({ text: /^Not in Orca: Monica\. A bot is made in Orca itself/ }))
+  assert.ok(!view.find({ text: 'Show the prompt' }) && !view.find({ text: 'Apply souls' }))
   assert.ok(view.find({ text: /commit and push factory\// }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.refusals, [])

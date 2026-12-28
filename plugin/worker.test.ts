@@ -39,10 +39,8 @@ test('lists repos, installs, refuses a second step at once, and holds Go live un
     await assert.rejects(worker.request('team.station', { repo, key: 'check', edit: { cron: 9 as unknown as string }, hash: tv.hash }), /short text/)
     const saved = (await worker.request('team.station', { repo, key: 'check', edit: { cron: '0 9 * * *' }, hash: tv.hash, apply: true })) as { ok: boolean }
     assert.equal(saved.ok, true)
-    assert.deepEqual(await worker.request('bot.models'), {})
-    const set = (await worker.request('bot.setModel', { name: 'Dinesh', model: 'opus', effort: '' })) as { model: string }
-    assert.equal(set.model, 'opus')
-    assert.equal(((await worker.request('bot.models')) as Record<string, { model: string }>).dinesh.model, 'opus')
+    assert.deepEqual(await worker.request('bot.soul', { name: 'Dinesh' }), { soul: 'Builds things.\n' })
+    await assert.rejects(worker.request('bot.soul', { name: '' }), /name a bot/)
     assert.equal(await worker.request('team.focus'), null)
     assert.deepEqual(worker.refusals, [])
   } finally {

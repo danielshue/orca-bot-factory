@@ -4,7 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { AVATAR_MAX, botAvatar, labelPictures, syncAvatars } from './avatars'
-import { botPrompt, botStates, botsAway, getFactoryFile, saveFactoryFile, setBotModel, startJob, teamView, type Job } from './core'
+import { botStates, botsAway, getFactoryFile, saveFactoryFile, startJob, teamView, type Job } from './core'
 import { git, makeMachine } from './fixture'
 import { cleanImage } from './image'
 import { activateWith } from './worker'
@@ -64,14 +64,17 @@ test('a picture set in Orca goes into one pull request, once; merged, every mach
     assert.deepEqual(m.files(branch), ['factory/avatars/dinesh.jpg'])
     assert.equal(m.created(), 1)
 
-    // Merged: the repository's picture wins over the one in Orca and the plugin's.
+    // Merged: every machine has the repository's copy; the bot's own machine shows what its Orca has now.
     git(m.bare, 'update-ref', 'refs/heads/main', `refs/heads/${branch}`)
     git(m.repo, 'fetch', '-q', 'origin')
     fs.writeFileSync(path.join(m.root, 'prs.json'), '[]')
     const at = { repo: m.repo, base: 'main', folder: 'dinesh' }
     m.set(png(2))
+    assert.equal(await botAvatar(m.env, 'Dinesh', at), url(png(2)))
+    fs.writeFileSync(path.join(m.root, 'unlisted.json'), JSON.stringify(['dinesh']))
     assert.equal(await botAvatar(m.env, 'Dinesh', at), url(jpg, 'jpeg'))
-    assert.equal(await botAvatar(m.env, 'Dinesh', null), url(png(2)))
+    assert.equal(await botAvatar(m.env, 'Dinesh', null), null)
+    fs.rmSync(path.join(m.root, 'unlisted.json'))
     m.set(jpg, 'avatar.jpg')
     assert.equal(await syncAvatars(m.env, m.repo), null)
     assert.equal(m.created(), 1)
@@ -124,9 +127,7 @@ test('only real pictures of a sendable size, of bots Orca lists on this machine'
     assert.deepEqual(m.branches(), [])
 
     const [d] = await botStates(m.env, m.repo, [{ name: 'Dinesh', folder: 'dinesh', role: '', purpose: '' }])
-    assert.deepEqual([d.here, d.on, d.home, d.id, d.soul], [false, 'orca-serve-01', null, 'r1', 'none'])
-    assert.ok(!(await botPrompt(m.env)).includes('"Dinesh"'))
-    await assert.rejects(setBotModel(m.env, 'Dinesh', 'opus', ''), /is on orca-serve-01/)
+    assert.deepEqual([d.here, d.on, d.home, d.id, d.about], [false, 'orca-serve-01', null, 'r1', 'Builds.'])
     const v = await teamView(m.env, m.repo)
     assert.equal(v.orcaBots.find((b) => b.name === 'Dinesh')!.on, 'orca-serve-01')
     // Laurie is still here; with every factory bot away this machine gets no scheduler.
@@ -137,7 +138,6 @@ test('only real pictures of a sendable size, of bots Orca lists on this machine'
     // When Orca cannot be asked, no folder is taken for a bot.
     fs.writeFileSync(m.env.orca, '#!/bin/sh\nexit 1\n')
     assert.equal((await botStates(m.env))[0].here, false)
-    await assert.rejects(botPrompt(m.env), /bot list/)
   } finally {
     fs.rmSync(m.root, { recursive: true, force: true })
   }
@@ -214,7 +214,6 @@ test('bots on paired computers count, namesakes here do not stand in, and an una
     fs.rmSync(path.join(m.root, 'unlisted.json'))
     fs.writeFileSync(path.join(m.root, 'unreachable.json'), JSON.stringify([{ name: 'orca-serve-01' }]))
     assert.deepEqual(botsAway(await botStates(m.env), ['orca-serve-01']), { on: 'orca-serve-01', block: true, unreachable: true })
-    await assert.rejects(botPrompt(m.env), /Could not reach orca-serve-01/)
     assert.match((await teamView(m.env, m.repo)).botsProblem, /Could not reach orca-serve-01/)
     assert.equal(await syncAvatars(m.env, m.repo), null)
     const host = mockHost({ results: { 'project.list': { projects: [], truncated: false } } })

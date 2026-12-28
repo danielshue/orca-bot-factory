@@ -49,18 +49,22 @@ const blob = (repo: string, spec: string) =>
     execFile('git', ['-C', repo, 'cat-file', 'blob', spec], { encoding: 'buffer', maxBuffer: AVATAR_MAX, env: { ...process.env, PATH } }, (e, out) => resolve(e ? null : out))
   })
 
-/** A bot's picture: the one on origin/<base> (as last fetched), else the upload in this machine's Orca. null when it has
- *  neither; the plugin's own picture then stands in. */
+/** A bot's picture, as Orca has it: the upload in this machine's Orca, else the copy of it on origin/<base> (as last
+ *  fetched). null when it has neither; the plugin's own picture then stands in. A bot here that shares its name with one
+ *  elsewhere comes after the repository's copy. */
 export async function botAvatar(env: Env, name: string, at: { repo: string; base: string; folder: string } | null): Promise<string | null> {
+  const listed = (await orcaBots(env)) ?? []
+  const bot = botNamed(listed, name)
+  const mine = bot?.home ? upload(bot.home) : null
+  const own = mine && dataUrl(mine.data, mine.ext)
+  if (own && !listed.some((x) => x.on && x.name.toLowerCase() === name.toLowerCase())) return own
   if (at && FOLDER.test(at.folder))
     for (const ext of EXTS) {
       const data = await blob(at.repo, `refs/remotes/origin/${at.base}:${DIR}/${at.folder}.${ext}`)
       const type = data && imageType(data)
       if (type) return dataUrl(data, type)
     }
-  const bot = botNamed((await orcaBots(env)) ?? [], name)
-  const mine = bot?.home ? upload(bot.home) : null
-  return mine ? dataUrl(mine.data, mine.ext) : null
+  return own
 }
 
 /** The open pictures pull request gets its label even when no picture has changed since. Returns what to tell, or ''. */

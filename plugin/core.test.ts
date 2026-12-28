@@ -3,7 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { assert, test } from 'orca/testing'
 import {
-  applySouls, botPrompt, botStates, changeStation, FOCUS_FILE, live, openPanel, readFactoryFile, repoInfo, saveTeam, setBotModel, saveFactoryFile, setPaused, startJob,
+  botSoul, botStates, changeStation, FOCUS_FILE, live, openPanel, readFactoryFile, repoInfo, saveTeam, saveFactoryFile, setPaused, startJob,
   soulPurpose, stateDir, stationProblems, takeFocus, teamView, type Env, type Job
 } from './core'
 import { git, makeMachine, SRC } from './fixture'
@@ -57,32 +57,75 @@ test('checks and saves the station table', async () => {
   }
 })
 
-test('finds the team in Orca, prompts for the missing bots and writes their souls', async () => {
+test('finds the team in Orca, reads what each bot is, and never writes a bot file', async () => {
   const { env, repo, root } = makeMachine()
+  const dinesh = path.join(env.home, '.orca', 'bots', 'dinesh')
   try {
     await until(env, 'install', repo, 'dev')
     const s = (await botStates(env, repo))
     assert.equal(s.length, 9)
     const by = Object.fromEntries(s.map((b) => [b.name, b]))
-    assert.equal(by.Dinesh.soul, 'other')
-    assert.equal(by.Laurie.soul, 'factory')
-    assert.deepEqual([by.Monica.here, by.Monica.on, by.Monica.home], [false, '', null])
+    assert.deepEqual([by.Dinesh.about, by.Dinesh.job, by.Dinesh.agent], ['Builds things.', 'Builds things.', 'claude'])
+    assert.deepEqual([by.Monica.here, by.Monica.on, by.Monica.home, by.Monica.about], [false, '', null, ''])
+    assert.match(by.Monica.job, /\S/)
     assert.ok(by.Dinesh.stations.includes('build-opus'))
     assert.deepEqual(s.filter((b) => b.coordinator).map((b) => b.name), ['Monica'])
-    assert.match(by.Dinesh.job, /^Turns a ready issue into/)
     // A renamed coordinator (or a team.json from before the mark) is still the coordinator: its folder says so.
     assert.equal((await botStates(env, repo, [{ name: 'Mona', folder: 'monicai', role: '', purpose: 'Plans.' }]))[0].coordinator, true)
 
-    const prompt = (await botPrompt(env))
-    assert.equal(prompt.split('\n').filter((l) => l.includes(' bot create --offer ')).length, 7)
-    assert.ok(prompt.includes('--name "Big Head" --purpose "QA: uses the built change'))
-    assert.ok(!prompt.includes('"Dinesh"'))
+    assert.equal(await botSoul(env, 'dinesh'), 'Builds things.\n')
+    assert.equal(await botSoul(env, 'Monica'), '')
+    await teamView(env, repo)
+    assert.deepEqual(fs.readdirSync(dinesh).sort(), ['SOUL.md', 'bot.json'])
+    assert.equal(fs.readFileSync(path.join(dinesh, 'SOUL.md'), 'utf8'), 'Builds things.\n')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
 
-    assert.deepEqual((await applySouls(env)).applied, ['Dinesh'])
-    const d = path.join(env.home, '.orca', 'bots', 'dinesh')
-    assert.equal(fs.readFileSync(path.join(d, 'SOUL.orig.md'), 'utf8'), 'Builds things.\n')
-    assert.equal(fs.readFileSync(path.join(d, 'SOUL.md'), 'utf8'), fs.readFileSync(path.join(SRC, 'bots', 'dinesh', 'SOUL.md'), 'utf8'))
-    assert.deepEqual((await applySouls(env)).applied, [])
+test('a bot joins the team only from Orca, which defines it; the factory records its role', async () => {
+  const { env, repo, root } = makeMachine()
+  const file = path.join(repo, 'factory', 'team.json')
+  try {
+    await until(env, 'install', repo, 'dev')
+    // A team.json as a repository has it: its own words, fields the Team view does not edit, a bot Orca does not list.
+    const written = {
+      note: 'kept',
+      bots: [{ name: 'Monica', folder: 'monicai', role: 'Navigator', purpose: 'Our words.', since: 2026 }, { name: 'Dinesh', folder: 'dinesh', role: 'Builder', purpose: 'Old words.' }],
+      columns: [{ id: 'build', name: 'Build', note: '', color: 'blu' }],
+      place: {}
+    }
+    fs.writeFileSync(file, JSON.stringify(written))
+    const table = 'check\tMonica\tCheck\tsonnet:sonnet\tlow\t0 9 * * *\t10\t-\tchecker\t-\n'
+    fs.writeFileSync(path.join(repo, 'factory', 'stations.tsv'), table)
+    const save = async (bots: typeof written.bots, apply = true) => {
+      const v = await teamView(env, repo)
+      const rows = v.bots.flatMap((b) => b.rows).concat(v.orphans).map((s) => ({ orig: s.key, key: s.key, bot: s.bot, name: s.name, chain: s.chainText, effort: s.effort, cron: s.cron, grace: s.grace, precheck: s.precheck, section: s.section, task: s.task }))
+      return saveTeam(env, repo, { rows, board: { bots, columns: v.board.columns, place: {} }, hash: v.hash, boardHash: v.boardHash }, apply)
+    }
+    const json = () => JSON.parse(fs.readFileSync(file, 'utf8'))
+
+    // Name, purpose and folder typed over an entry are not taken; an unchanged team leaves the file as it was.
+    assert.deepEqual((await save(written.bots.map((b) => ({ ...b, purpose: 'Mine.', folder: 'mine' })))).problems, ['nothing changed'])
+    const made = await save([...written.bots, { name: 'Nova', folder: 'nova', role: '', purpose: 'Typed.', since: 0 }])
+    assert.match(made.problems.join(), /Orca has no bot named Nova/)
+
+    const picked = await save([written.bots[0], { ...written.bots[1], role: 'Builds' }, { name: 'helper', folder: 'dinesh', role: 'Aide', purpose: 'Typed.', since: 0 }])
+    assert.equal(picked.ok, true, picked.problems.join('\n'))
+    assert.deepEqual(json(), {
+      ...written,
+      bots: [written.bots[0], { ...written.bots[1], role: 'Builds' }, { name: 'Helper', folder: 'helper', role: 'Aide', purpose: 'Not a factory bot.' }]
+    })
+
+    // While a server does not answer, or Orca does not, nobody new joins; the ones there stay.
+    fs.writeFileSync(path.join(root, 'unreachable.json'), JSON.stringify([{ name: 'srv' }]))
+    const added = [...json().bots, { name: 'Laurie', folder: 'laurie', role: '', purpose: '' }, { name: 'Gone', folder: 'gone', role: '', purpose: '' }]
+    assert.match((await save(added)).problems.join(), /Could not reach srv.*Gone/)
+    fs.writeFileSync(env.orca, '#!/bin/sh\nexit 1\n')
+    assert.match((await save(added)).problems.join('\n'), /bot list.*Laurie cannot be added/)
+    const kept = await save(json().bots.map((b: { name: string }) => ({ ...b, role: b.name })))
+    assert.equal(kept.ok, true, kept.problems.join('\n'))
+    assert.deepEqual(json().bots.map((b: { purpose: string }) => b.purpose), ['Our words.', 'Old words.', 'Not a factory bot.'])
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -159,7 +202,13 @@ test('edits the whole board: bots, columns and stations, saved together', async 
     // Nothing changed: refused.
     assert.deepEqual((await saveTeam(env, repo, { rows, board, hash: v.hash, boardHash: v.boardHash }, true)).problems, ['nothing changed'])
 
-    // Rename a column, add one, add a bot with a station in it, rename Gilfoyle (his stations follow), drop the digest.
+    // Rename a column, add one, add a bot with a station in it, give Gilfoyle's place to another bot, drop the digest.
+    for (const name of ['Erin', 'Gil']) {
+      const dir = path.join(env.home, '.orca', 'bots', name.toLowerCase())
+      fs.mkdirSync(dir)
+      fs.writeFileSync(path.join(dir, 'bot.json'), JSON.stringify({ id: name.toLowerCase(), name, agent: 'claude' }))
+      fs.writeFileSync(path.join(dir, 'SOUL.md'), `${name} helps.\n`)
+    }
     board.columns[3].name = 'Release'
     board.columns.push({ id: 'growth', name: 'Growth', note: 'marketing', color: 'pnk' })
     board.bots.push({ name: 'Erin', folder: 'erin', role: 'Growth', purpose: 'Writes launch posts.' })
@@ -232,28 +281,6 @@ test('takes a "show this bot" ask once, and opens the Team panel through the orc
   }
 })
 
-test('sets the model a bot chats on through the orca CLI, by id', async () => {
-  const { env, root } = makeMachine()
-  const calls = () => fs.readFileSync(path.join(root, 'botset.log'), 'utf8').trim().split('\n')
-  try {
-    assert.equal((await botStates(env)).find((b) => b.name === 'Dinesh')!.agent, 'claude')
-    assert.equal((await botStates(env)).find((b) => b.name === 'Monica')!.agent, null)
-    const r = await setBotModel(env, 'DINESH', ' opus ', '')
-    assert.deepEqual([r.id, r.model, r.effort], ['dinesh', 'opus', 'high'])
-    await setBotModel(env, 'Dinesh', '', 'high')
-    assert.deepEqual(calls(), ['bot set --bot dinesh --model opus --json', 'bot set --bot dinesh --effort high --json'])
-    await assert.rejects(setBotModel(env, 'Dinesh', 'refuse-me', ''), /Invalid launch choice/)
-    // Refused before Orca is asked.
-    await assert.rejects(setBotModel(env, 'Dinesh', '', ''), /choose a model or an effort/)
-    await assert.rejects(setBotModel(env, 'Dinesh', '--bot', ''), /starts with a letter/)
-    await assert.rejects(setBotModel(env, 'Dinesh', 'opus', 'huge'), /not one of/)
-    await assert.rejects(setBotModel(env, 'Monica', 'opus', ''), /no bot named Monica/)
-    assert.equal(calls().length, 3)
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true })
-  }
-})
-
 test('offers every Orca bot to the Team view, with what it is for', async () => {
   const { env, repo, root } = makeMachine()
   try {
@@ -261,10 +288,10 @@ test('offers every Orca bot to the Team view, with what it is for', async () => 
     const v = await teamView(env, repo)
     assert.deepEqual(v.orcaBots.map((b) => [b.name, b.id]), [['Dinesh', 'dinesh'], ['Helper', 'helper'], ['Laurie', 'laurie']])
     const by = Object.fromEntries(v.orcaBots.map((b) => [b.name, b]))
-    // A bot of the plugin's team keeps its folder and role; any other is described by its soul.
+    // Every bot is described by Orca; one of the plugin's team keeps that team's folder and role.
     assert.deepEqual([by.Helper.folder, by.Helper.role, by.Helper.purpose], ['helper', '', 'Not a factory bot.'])
     const own = v.bots.find((b) => b.name === 'Laurie')!
-    assert.deepEqual([by.Laurie.folder, by.Laurie.role, by.Laurie.purpose], [own.folder, own.role, own.purpose])
+    assert.deepEqual([by.Laurie.folder, by.Laurie.role, by.Laurie.purpose], [own.folder, own.role, own.about])
     assert.equal(soulPurpose('---\na: b\n---\n# Title\n\nFirst line,\nsecond line.\n\n## Purpose\nLater.\n'), 'First line, second line.')
     assert.equal(soulPurpose('# Title\nNo blank line.\n'), 'No blank line.')
     assert.equal(soulPurpose(''), '')

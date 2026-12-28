@@ -1,6 +1,6 @@
 // The panel <-> worker contract, declared once: plugin/panel.tsx and plugin/worker.ts both read it.
 import type { Source } from './repo'
-import type { BotState, ChatModel, Check, Editable, Job, JobKind, Live, RepoInfo, Outcome, StationChange, TeamChange, TeamView } from './core'
+import type { BotState, Check, Editable, Job, JobKind, Live, RepoInfo, Outcome, StationChange, TeamChange, TeamView } from './core'
 import type { Board, RowEdit, StationEdit } from './team'
 export {}
 
@@ -33,8 +33,6 @@ declare module 'orca' {
     'update.auto': { input: { repo: string; on: boolean }; output: { auto: boolean } }
     /** Starts install.sh, update.sh, the tests, setup-github.sh or setup-bots.sh; progress comes as `job.changed`. */
     'job.start': { input: { repo: string; kind: JobKind; line?: string }; output: Job }
-    'bots.prompt': { output: { prompt: string } }
-    'bots.applySouls': { output: { applied: string[]; skipped: string[] } }
     'live.pause': { input: { repo: string; paused: boolean }; output: Live }
     /** The Team view: every bot with its stations, by stage, and the safety limits (read-only). `repo` defaults to
      *  the repository last chosen in either panel. */
@@ -44,13 +42,11 @@ declare module 'orca' {
     /** The whole board: every station row (added, removed, changed), the team and the columns. Checks and diffs it; with
      *  `apply` commits factory/stations.tsv and factory/team.json to a branch and opens (or adds to) a pull request. */
     'team.save': { input: { repo: string; rows: RowEdit[]; board: Board; hash: string; boardHash: string; apply?: boolean }; output: TeamChange }
-    /** The model and effort one bot's chats use, set in Orca at once (`orca bot set`). Stations keep their own. */
-    'bot.setModel': { input: { name: string; model: string; effort: string }; output: ChatModel & { id: string } }
-    /** What this panel last set, by bot id. Orca has no command that reads a bot's current model. */
-    'bot.models': { output: Record<string, ChatModel> }
+    /** A local bot's SOUL.md, to show ('' elsewhere). Nothing writes it. */
+    'bot.soul': { input: { name: string }; output: { soul: string } }
     /** A "show this bot" another plugin left for the Team view (Bot Metrics' canvas), taken once. */
     'team.focus': { output: { repo: string; bot: string | null } | null }
-    /** One bot's picture: from origin/<base> factory/avatars, else the upload in this machine's Orca. */
+    /** One bot's picture: the upload in this machine's Orca, else its copy in factory/avatars on origin/<base>. */
     'bot.avatar': { input: { name: string; repo?: string; folder?: string }; output: { avatar: string | null } }
     /** Shows the Team panel (from the setup panel's button). */
     'team.open': { output: { opened: boolean; detail: string } }

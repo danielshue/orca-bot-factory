@@ -310,7 +310,8 @@ export type BotState = TeamBot & {
   id: string | null
   /** The agent it runs on in Orca (`claude`, `codex`, `omp`…), when Orca has it. */
   agent: string | null
-  soul: 'factory' | 'other' | 'none'
+  /** What Orca says it is for: its SOUL.md when it lives here, else the line in `bot list`; '' when not listed. */
+  about: string
   /** Station keys in this repo's table that run on it. */
   stations: string[]
   /** The bot the owner talks to. Follows the soul (the folder), so it holds for a renamed bot and an older team.json. */
@@ -379,35 +380,6 @@ export const botNamed = (listed: readonly OrcaBot[], name: string): OrcaBot | un
 
 export const NO_LIST = "Orca's bot list could not be read (orca bot list), so which bots exist is not known"
 
-/** The model and effort a bot's chats use, as Orca confirmed them. */
-export type ChatModel = { model: string | null; effort: string | null; at: number }
-
-/** Sets the model and/or effort an existing bot uses for its chats (`orca bot set`); an empty one keeps its value.
- *  Stations are not touched: each run names its own model. Orca cannot change the bot's agent this way. */
-export async function setBotModel(env: Env, name: string, model: string, effort: string): Promise<ChatModel & { id: string }> {
-  const invalid = (m: string) => Object.assign(new Error(m), { code: 'invalid_params' })
-  const m = model.trim()
-  if (!m && !effort) throw invalid('choose a model or an effort')
-  if (m && !/^[A-Za-z0-9][^\s]{0,199}$/.test(m)) throw invalid('a model id has no spaces and starts with a letter or digit')
-  if (effort && !(EFFORTS as readonly string[]).includes(effort)) throw invalid(`effort "${effort}" is not one of ${EFFORTS.join(', ')}`)
-  const listed = await orcaBots(env)
-  if (!listed) throw invalid(NO_LIST)
-  const bot = botNamed(listed, name)
-  if (!bot) throw invalid(`Orca has no bot named ${name}`)
-  if (bot.on) throw invalid(`${name} is on ${bot.on}: change its chat model there`)
-  const id = bot.id
-  const r = await run(env.orca, ['bot', 'set', '--bot', id, ...(m ? ['--model', m] : []), ...(effort ? ['--effort', effort] : []), '--json'], undefined, 30_000)
-  let j: { ok?: boolean; error?: { message?: string }; result?: { bot?: { launch?: { model?: string; options?: { effort?: string } } } } } | null = null
-  try {
-    j = JSON.parse(r.out)
-  } catch {
-    /* an older CLI, or Orca not reachable */
-  }
-  if (r.code || !j?.ok) throw Object.assign(new Error(j?.error?.message ?? (r.out.split('\n')[0].slice(0, 200) || 'orca bot set did not work')), { code: 'failed' })
-  const launch = j.result?.bot?.launch
-  return { id, model: launch?.model ?? (m || null), effort: launch?.options?.effort ?? (effort || null), at: Date.now() }
-}
-
 export async function botStates(env: Env, repo?: string, bots: TeamBot[] = team(env), stations?: string, listed?: OrcaBot[] | null): Promise<BotState[]> {
   const have = (listed === undefined ? await orcaBots(env) : listed) ?? []
   const lead = team(env).find((b) => b.coordinator)?.folder
@@ -421,11 +393,10 @@ export async function botStates(env: Env, repo?: string, bots: TeamBot[] = team(
   return bots.map((b) => {
     const o = botNamed(have, b.name)
     const home = o?.home ?? null
-    const mine = read(path.join(env.src, 'bots', b.folder, 'SOUL.md'))
-    const theirs = home ? read(path.join(home, 'SOUL.md')) : null
+    const about = o ? aboutOf(o) : ''
     return {
-      ...b, here: Boolean(o && !o.on), on: have.find((x) => x.on && x.name.toLowerCase() === b.name.toLowerCase())?.on ?? '', home, id: o?.id ?? null, agent: o?.agent ?? null, soul: theirs === null ? 'none' : theirs === mine ? 'factory' : 'other',
-      stations: byBot.get(b.name.toLowerCase()) ?? [], coordinator: b.folder === lead, job: jobOf(b)
+      ...b, here: Boolean(o && !o.on), on: have.find((x) => x.on && x.name.toLowerCase() === b.name.toLowerCase())?.on ?? '', home, id: o?.id ?? null, agent: o?.agent ?? null, about,
+      stations: byBot.get(b.name.toLowerCase()) ?? [], coordinator: b.folder === lead, job: jobOf({ ...b, purpose: about || b.purpose })
     }
   })
 }
@@ -441,19 +412,32 @@ export function soulPurpose(soul: string): string {
   return out.join(' ').slice(0, 600)
 }
 
-/** Every bot Orca lists, for the Team view to pick from. A bot of the plugin's own team keeps that team's folder, role
- *  and purpose; any other takes its purpose from its SOUL.md, or from the list when it lives elsewhere. A name team.save
- *  would refuse is left out. */
+/** What Orca says a bot is for: its SOUL.md when it lives here, else the line `bot list` has for it. */
+export const aboutOf = (o: OrcaBot): string => (o.home ? soulPurpose(read(path.join(o.home, 'SOUL.md')) ?? '') : '') || o.purpose.slice(0, 600)
+
+/** A bot's SOUL.md, to show. Read only: the factory never writes a bot's files. Empty when it lives elsewhere. */
+export async function botSoul(env: Env, name: string): Promise<string> {
+  const bot = botNamed((await orcaBots(env)) ?? [], name)
+  return bot?.home ? (read(path.join(bot.home, 'SOUL.md')) ?? '').slice(0, 20_000) : ''
+}
+
+/** The team entry for a bot picked from Orca. Name and purpose are Orca's; a bot of the plugin's own team gets that
+ *  team's role and folder (where its picture is kept), any other a folder from its name that no bot in `taken` has. */
+function newBot(env: Env, o: OrcaBot, taken: readonly string[]): TeamBot {
+  const own = team(env).find((b) => b.name.toLowerCase() === o.name.toLowerCase())
+  const base = own?.folder ?? (slug(o.name) || 'bot')
+  let folder = base
+  for (let n = 2; taken.includes(folder); n++) folder = `${base}-${n}`
+  return { name: o.name, folder, role: own?.role ?? '', purpose: aboutOf(o) || own?.purpose || '' }
+}
+
+/** Every bot Orca lists, for the Team view to pick from. A name team.save would refuse is left out. */
 export async function pickableBots(env: Env, listed?: OrcaBot[] | null): Promise<BotState[]> {
   const have = (listed === undefined ? await orcaBots(env) : listed) ?? []
-  const factory = team(env)
   const found: TeamBot[] = []
   for (const { name } of have) {
     if (!name.trim() || name.length > 60 || /[\t\n\r]/.test(name) || found.some((f) => f.name.toLowerCase() === name.toLowerCase())) continue
-    const o = botNamed(have, name)!
-    const own = factory.find((b) => b.name.toLowerCase() === name.toLowerCase())
-    const purpose = () => (o.home ? soulPurpose(read(path.join(o.home, 'SOUL.md')) ?? '') : o.purpose.slice(0, 600))
-    found.push(own ? { name: o.name, folder: own.folder, role: own.role, purpose: own.purpose } : { name: o.name, folder: slug(o.name), role: '', purpose: purpose() })
+    found.push(newBot(env, botNamed(have, name)!, []))
   }
   return botStates(env, undefined, found.sort((a, b) => a.name.localeCompare(b.name)), undefined, have)
 }
@@ -470,43 +454,6 @@ export function botsAway(bots: readonly BotState[], unreachable: readonly string
 export const NO_LIST_GO_LIVE = `${NO_LIST}: a scheduler here could be a second one. Go live once Orca answers`
 
 export const unsure = (servers: string) => `Could not reach ${servers}: a bot that seems missing may live there`
-
-const q = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
-
-/** What to paste into any Orca bot's chat so it offers the missing bots as cards. */
-export async function botPrompt(env: Env, names?: string[]): Promise<string> {
-  const listed = await orcaBots(env)
-  // Offering to create them all would double the ones there are.
-  if (!listed) throw Object.assign(new Error(NO_LIST), { code: 'failed' })
-  const want = (await botStates(env, undefined, undefined, undefined, listed)).filter((b) => !b.here && !b.on && (!names || names.includes(b.name)))
-  if (!want.length) return ''
-  if (listed.unreachable.length) throw Object.assign(new Error(unsure(listed.unreachable.join(', '))), { code: 'failed' })
-  const cmds = want.map((b) => `${env.orca} bot create --offer --name ${q(b.name)} --purpose ${q(b.purpose)}`)
-  return [
-    `Please offer me these ${want.length} bots for my Orca Bot Factory team, one card each, by running these commands exactly as written. Do not change the names. Then stop; I will press Create bot on each card.`,
-    '',
-    ...cmds
-  ].join('\n')
-}
-
-/** Copies the factory soul over each existing bot's SOUL.md (the old one kept once as SOUL.orig.md). */
-export async function applySouls(env: Env): Promise<{ applied: string[]; skipped: string[] }> {
-  const applied: string[] = []
-  const skipped: string[] = []
-  for (const b of await botStates(env)) {
-    if (!b.home) {
-      skipped.push(b.name)
-      continue
-    }
-    if (b.soul === 'factory') continue
-    const target = path.join(b.home, 'SOUL.md')
-    const keep = path.join(b.home, 'SOUL.orig.md')
-    if (fs.existsSync(target) && !fs.existsSync(keep)) fs.copyFileSync(target, keep)
-    fs.copyFileSync(path.join(env.src, 'bots', b.folder, 'SOUL.md'), target)
-    applied.push(b.name)
-  }
-  return { applied, skipped }
-}
 
 // ---------- live ----------
 
@@ -569,6 +516,8 @@ export function jobCommand(env: Env, kind: JobKind, repo: string, line = 'dev'):
       return ['bash', [path.join(repo, 'factory', 'bin', 'setup-bots.sh')], repo]
   }
 }
+
+const q = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
 
 export function startJob(env: Env, kind: JobKind, repo: string, onChange: (j: Job) => void, line?: string): Job {
   const [cmd, args, cwd] = jobCommand(env, kind, repo, line)
@@ -742,8 +691,17 @@ export type TeamChange = Outcome & {
   conflict?: boolean
 }
 
-/** The board as written to team.json: stable key order, places only for stations that exist and differ from their default. */
-export function boardText(board: Board, rows: RowEdit[]): string {
+/** The board as written to team.json: stable key order, places only for stations that exist and differ from their
+ *  default. Fields of `was` (the file as it is) that the Team view does not edit are kept. */
+export function boardText(board: Board, rows: Pick<RowEdit, 'key' | 'section'>[], was: string | null = null): string {
+  let old: Record<string, unknown> = {}
+  try {
+    old = { ...JSON.parse(was ?? '{}') }
+  } catch {
+    /* not JSON: nothing to keep */
+  }
+  const kept = (list: unknown, key: string, value: string): object =>
+    (Array.isArray(list) ? list.find((x) => String(x?.[key] ?? '').trim().toLowerCase() === value.toLowerCase()) : undefined) ?? {}
   const keys = new Set(rows.map((r) => r.key))
   const place: Record<string, string> = {}
   for (const r of rows) {
@@ -751,11 +709,40 @@ export function boardText(board: Board, rows: RowEdit[]): string {
     if (p && keys.has(r.key) && p !== columnOf({ columns: board.columns, place: {} }, r.key, r.section)) place[r.key] = p
   }
   const out = {
-    bots: board.bots.map((b) => ({ name: b.name.trim(), folder: (b.folder || slug(b.name)).trim(), role: b.role.trim(), purpose: b.purpose.trim() })),
-    columns: board.columns.map((c) => ({ id: c.id.trim(), name: c.name.trim(), note: c.note.trim(), color: c.color })),
+    ...old,
+    bots: board.bots.map((b) => ({ ...kept(old.bots, 'name', b.name.trim()), name: b.name.trim(), folder: (b.folder || slug(b.name)).trim(), role: b.role.trim(), purpose: b.purpose.trim() })),
+    columns: board.columns.map((c) => ({ ...kept(old.columns, 'id', c.id.trim()), id: c.id.trim(), name: c.name.trim(), note: c.note.trim(), color: c.color })),
     place
   }
   return JSON.stringify(out, null, 2) + '\n'
+}
+
+/** Orca defines a bot; the factory records how it is used. A bot already in the team keeps what team.json has and takes
+ *  only its role; a new one must be a bot Orca lists, and everything but its role comes from there. */
+async function teamOf(env: Env, current: readonly TeamBot[], wanted: readonly TeamBot[], problems: string[]): Promise<TeamBot[]> {
+  const known = new Map(current.map((b) => [b.name.trim().toLowerCase(), b]))
+  const listed = wanted.some((b) => b.name.trim() && !known.has(b.name.trim().toLowerCase())) ? await orcaBots(env) : null
+  const taken = wanted.flatMap((b) => known.get(b.name.trim().toLowerCase())?.folder ?? [])
+  return wanted.map((b) => {
+    const name = b.name.trim()
+    const old = known.get(name.toLowerCase())
+    if (old) return { ...old, role: b.role }
+    if (!name) return b
+    const o = listed && botNamed(listed, name)
+    if (!o) {
+      problems.push(
+        !listed
+          ? `${NO_LIST}: ${name} cannot be added`
+          : listed.unreachable.length
+            ? `${unsure(listed.unreachable.join(', '))}: ${name} can be added once it answers`
+            : `Orca has no bot named ${name}: add a bot by picking one Orca has`
+      )
+      return b
+    }
+    const made = newBot(env, o, taken)
+    taken.push(made.folder)
+    return { ...made, role: b.role.trim() || made.role }
+  })
 }
 
 /** The whole Team board at once: the station rows (added, removed, changed), the team and the columns. Checks it all, shows the
@@ -783,14 +770,15 @@ async function saveBoard(env: Env, repo: string, input: TeamSave, apply: boolean
     keys.add(k)
     if (!String(r.name ?? '').trim()) problems.push(`station ${k} needs a name`)
   }
-  problems.push(...boardProblems(input.board))
+  const board = { ...input.board, bots: await teamOf(env, cur.board.bots, input.board.bots, problems) }
+  problems.push(...boardProblems(board))
   let after = before
   try {
     after = writeTable(before, input.rows.map((r) => ({ ...r, key: String(r.key).trim() })))
   } catch (e) {
     problems.push(e instanceof Error ? e.message : String(e))
   }
-  const names = input.board.bots.map((b) => b.name.trim())
+  const names = board.bots.map((b) => b.name.trim())
   const diff = textDiff(before, after)
   const changed = new Set(diff.filter((d) => d.kind === '+').map((d) => d.line))
   // Rows the save writes must pass every check; an old problem on a row it keeps is the Configure step's to fix.
@@ -801,9 +789,10 @@ async function saveBoard(env: Env, repo: string, input: TeamSave, apply: boolean
   // A bot taken out of the team may not keep stations.
   for (const r of input.rows) if (!names.some((n) => n.toLowerCase() === String(r.bot).trim().toLowerCase()) && !problems.some((p) => p.includes(`bot ${String(r.bot).trim()} is not in the team`)))
     problems.push(`station ${r.key}: bot ${r.bot} is not in the team; give the station another bot or remove it`)
-  const nextBoard = boardText(input.board, input.rows)
+  const nextBoard = boardText(board, input.rows, cur.text)
   // With no team.json yet, a board equal to the defaults is no change (the file is written only once something differs).
-  const boardSame = (cur.text ?? boardText(cur.board, input.rows)) === nextBoard
+  // Compared by what they say, so a save that leaves the team alone does not reformat team.json. One that cannot be read is rewritten.
+  const boardSame = (cur.saved || cur.text === null) && boardText(cur.board, parseStations(before), cur.text) === nextBoard
   const boardDiff = boardSame ? [] : textDiff(cur.text ?? '', nextBoard).filter((d) => cur.text !== null || d.kind === '+')
   const hash = hashText(before)
   const boardHash = curBoardHash

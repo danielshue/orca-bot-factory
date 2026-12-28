@@ -71,7 +71,7 @@ git clone https://github.com/ngoclinh93qt/orca-bot-factory ~/orca-bot-factory
 ~/orca-bot-factory/install.sh --line dev /path/to/your-repo   # then edit factory/config.sh and stations.tsv
 cd /path/to/your-repo
 gh auth refresh -s project && factory/bin/setup-github.sh      # labels, board, digest issue, branch protection
-# create the nine bots in Orca, copy their souls and claude-settings.json from bots/
+# make the nine bots in Orca (bots/ has a soul for each to start from), add claude-settings.json
 factory/bin/setup-bots.sh                                      # one scheduler, every 5 minutes
 ```
 
@@ -97,10 +97,9 @@ steps, for a repository Orca already knows.
 3. **Configure and test**: edit `factory/config.sh` and `factory/stations.tsv` in place (the station
    table is checked before it is saved; saving opens a pull request, see the Team panel below), then run every factory
    test of your checkout.
-4. **The bot team**: which of the nine bots Orca has, and which still need their factory soul. Orca
-   lets only you create bots, so the panel gives you a prompt to paste into any bot's chat: it offers
-   one card per missing bot, and you press **Create bot** on each. **Apply souls** then writes each
-   bot's SOUL.md (the old one is kept as SOUL.orig.md).
+4. **The bot team**: which of the nine bots Orca has. Orca defines a bot (name, purpose, picture,
+   agent, model, soul) and the factory only records how it is used, so bots are made and changed in
+   Orca itself; the factory never writes a bot's files.
 5. **GitHub**: `setup-github.sh` (labels, board, digest issue, and branch protection on the base branch: a PR with a green gate, no force-push; set `FACTORY_PROTECT_BRANCH=0` in `config.sh` to skip).
 6. **Go live**: once `factory/` is committed and pushed, `setup-bots.sh` creates the one Nhịp
    automation, and a watch that tells you if Nhịp is ever switched off. **Pause** and **Resume** stop
@@ -109,16 +108,18 @@ steps, for a repository Orca already knows.
 **Which bots exist, and where**, is what `orca bot list` says: a bot on a paired server shows as "on <server>", and a
 folder in `~/.orca/bots` that Orca does not list is ignored. Where all the factory's bots live elsewhere, **Go live** is
 off here, so there is no second scheduler; a bot here that only shares a name with one elsewhere does not count. While a
-paired server does not answer and a factory bot seems missing, Go live and the prompt that creates bots are refused. Both are also refused when `orca bot list` itself fails.
+paired server does not answer and a factory bot seems missing, Go live is refused, and so it is when `orca bot list`
+itself fails. In either case no new bot can be added to the team.
 
 **Bot pictures** travel through the repository. On the machine a factory bot lives on, a picture uploaded in Orca that
 differs from `factory/avatars/<folder>.png|jpg|webp` on the base branch is proposed in a pull request (by itself, within
 ten minutes; one open pull request is added to; up to 700 kB, real image files only, published without EXIF, text or
-appended data; a rejected picture is not offered again). The Team panel on every machine shows the base branch's picture first, then this Orca's upload, then the
-plugin's. The setup panel shows no pictures: an Orca panel can only draw images shipped in the plugin.
+appended data; a rejected picture is not offered again). The Team panel shows the picture in this machine's Orca when the
+bot lives here, else the base branch's copy, then the plugin's. The setup panel shows no pictures: an Orca panel can only
+draw images shipped in the plugin.
 
 A second panel, **Bot Factory · Team**, shows the whole team at once and is its editor: one row per bot (its face, role
-and whether Orca has it with its factory soul), one column per stage of the workflow, and in each cell the bot's
+and whether Orca has it), one column per stage of the workflow, and in each cell the bot's
 stations with their schedule in words, "when there is work" for stations with a precheck, and the model chain they fall
 back through. A strip below shows when each scheduled station runs in the day; the safety limits in `factory/config.sh`
 (rounds, protected paths, how many PRs and runs at once) are shown but not edited.
@@ -133,14 +134,13 @@ Everything on the board can be changed, then saved at once:
   turn it into a script station.
 - **Agents**: each model in a station's chain says which agent runs it: **Claude Code** (the Claude account, stops at
   its 5-hour/weekly limit), **OMP** (Claude on your Anthropic API key, billed per token and never limited) or **Codex**.
-  **Default agent** picks which one runs first (Claude Code is recommended and shown as chosen until the stations have
+  **Runs first** picks which one of a chain runs first (Claude Code is recommended and shown as chosen until the stations have
   one default; a choice already in `stations.tsv` is shown as it is, and an update of the factory keeps that table), for one station (its drawer), one bot (the bot's drawer: all its
   stations) or every bot (above the board). Between Claude Code and OMP the model keeps its tier (`opus:opus` ⇄
   `omp:anthropic/claude-opus-5-5`); the other models stay as fallbacks, so switching back undoes it.
-- **Chat model**: the bot's drawer also sets the model and effort Orca uses when you chat with that bot
-  (`orca bot set`). It applies at once, without **Review & save**, and is separate from its stations, which keep the
-  models set on them. Orca has no command that reads the current value, so the drawer shows what was last set there.
-  To change the agent a bot chats on (Claude Code, Codex…), use the picker in its Home Chat.
+- **Bots**: a bot joins the team only by picking one Orca has (**+ Add a bot**, or **Replace with another Orca bot**,
+  which hands over the stations and role). Its name, purpose, picture, agent and soul are shown from Orca, read-only; the
+  factory's own are its role label, its stations and their fallback chains.
 
 Nothing else is written until **Review & save**: it runs the same checks as step 3 (each bot in the team, model labels the
 factory knows, 5-field schedules, prechecks in `factory/bin`, unique keys), shows the line-by-line change to

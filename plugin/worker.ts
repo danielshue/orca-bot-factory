@@ -6,15 +6,14 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  applySouls, botPrompt, botsAway, botStates, changeStation, orcaBots, unsure, NO_LIST_GO_LIVE, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
-  saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, saveFactoryFile, teamView, updateReady, type ChatModel, type Editable, type Env, type Job, type JobKind, type Outcome
+  botsAway, botStates, changeStation, orcaBots, unsure, NO_LIST_GO_LIVE, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, getFactoryFile, repoInfo,
+  saveTeam, botSoul, setPaused, startJob, stateDir, takeFocus, saveFactoryFile, teamView, updateReady, type Editable, type Env, type Job, type JobKind, type Outcome
 } from './core'
 import { botAvatar, labelPictures, syncAvatars } from './avatars'
 import { listNeeds, messages, needsOf, readBoard, type RepoNeeds } from './notify'
 
 const KINDS: JobKind[] = ['install', 'update', 'tests', 'github', 'golive']
 const LAST_REPO = 'lastRepo'
-const BOT_MODELS = 'botModels'
 /** Storage: repository state folder -> keys of the items told and still waiting. */
 const TOLD = 'told'
 /** Storage: repository state folders whose factory follows the plugin's version. Off until the owner turns it on. */
@@ -263,8 +262,6 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     return begin(repo, kind, line)
   })
 
-  orca.panels.handle('bots.prompt', async () => ({ prompt: await botPrompt(env) }))
-  orca.panels.handle('bots.applySouls', async () => applySouls(env))
 
   orca.panels.handle('team.get', async ({ repo }) => {
     const pick = typeof repo === 'string' && repo ? repo : await orca.storage.get(LAST_REPO)
@@ -317,12 +314,6 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     return inBackground(() => saveTeam(env, repo, { rows: cleanRows, board: cleanBoard, hash, boardHash }, Boolean(apply)))
   })
 
-  const botModels = async () => {
-    const v = await orca.storage.get(BOT_MODELS)
-    return (v && typeof v === 'object' ? v : {}) as Record<string, ChatModel>
-  }
-  orca.panels.handle('bot.models', botModels)
-
   // One bot per request: together the pictures would pass the panel's size limit.
   orca.panels.handle('bot.avatar', async ({ name, repo, folder }) => {
     if (typeof name !== 'string' || !name || name.length > 60) throw bad('name a bot')
@@ -330,16 +321,9 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     return { avatar: await botAvatar(env, name, info ? { repo, base: info.base ?? 'main', folder: String(folder ?? '') } : null) }
   })
 
-  orca.panels.handle('bot.setModel', async ({ name, model, effort }) => {
-    if (typeof name !== 'string' || !name || typeof model !== 'string' || typeof effort !== 'string') throw bad('name a bot, a model and an effort')
-    const { id, ...set } = await setBotModel(env, name, model, effort)
-    // Orca has the change already: failing to remember it here must not read as a failed change.
-    try {
-      await orca.storage.set(BOT_MODELS, { ...(await botModels()), [id]: set })
-    } catch (e) {
-      orca.log(`could not remember the model of ${name}: ${e instanceof Error ? e.message : String(e)}`)
-    }
-    return { id, ...set }
+  orca.panels.handle('bot.soul', async ({ name }) => {
+    if (typeof name !== 'string' || !name || name.length > 60) throw bad('name a bot')
+    return { soul: await botSoul(env, name) }
   })
 
   orca.panels.handle('team.focus', async () => {
