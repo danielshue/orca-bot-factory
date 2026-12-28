@@ -1,0 +1,46 @@
+// Bot pictures from Orca, and which installed copy of the plugin a panel is opened in.
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { assert, test } from 'orca/testing'
+import { openPanel, orcaAvatar } from './core'
+import { makeMachine } from './fixture'
+
+test('takes a bot’s uploaded Orca picture, matched by name', () => {
+  const { env, root } = makeMachine()
+  try {
+    const dir = path.join(env.home, '.orca', 'bots', 'gavin-9d7a')
+    fs.mkdirSync(dir)
+    const bot = (avatar: string) => fs.writeFileSync(path.join(dir, 'bot.json'), JSON.stringify({ id: 'g', name: 'Gavin', avatar }))
+    bot('upload:2e53')
+    assert.equal(orcaAvatar(env, 'gavin'), null)
+    fs.writeFileSync(path.join(dir, 'avatar.png'), 'PNG')
+    assert.equal(orcaAvatar(env, 'gavin'), `data:image/png;base64,${Buffer.from('PNG').toString('base64')}`)
+    bot('mascot:B1')
+    assert.equal(orcaAvatar(env, 'Gavin'), null)
+    bot('upload:2e53')
+    fs.writeFileSync(path.join(dir, 'avatar.png'), Buffer.alloc(700_001))
+    assert.equal(orcaAvatar(env, 'Gavin'), null)
+    assert.equal(orcaAvatar(env, 'Nobody'), null)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('opens the panel in the running copy, not a disabled one', async () => {
+  const { env, root } = makeMachine()
+  try {
+    const list = (...plugins: [string, string][]) => {
+      const out = JSON.stringify({ result: { plugins: plugins.map(([pluginKey, status]) => ({ pluginKey, status, panels: [{ id: 'team' }] })) } })
+      fs.writeFileSync(env.orca, `#!/bin/sh\n[ "$2" = list ] && echo '${out}' || echo '{"ok":true}'\n`)
+    }
+    const installed = { ...env, src: path.join(root, 'plugins', 'me.bot-factory', 'abc123') }
+    list(['old.bot-factory', 'disabled'], ['other.bot-factory', 'running'], ['me.bot-factory', 'running'])
+    assert.deepEqual(await openPanel(installed, 'team'), { opened: true, detail: 'me.bot-factory' })
+    list(['old.bot-factory', 'disabled'], ['me.bot-factory', 'running'])
+    assert.deepEqual(await openPanel(env, 'team'), { opened: true, detail: 'me.bot-factory' })
+    list(['old.bot-factory', 'disabled'])
+    assert.equal((await openPanel(env, 'team')).opened, false)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

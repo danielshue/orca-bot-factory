@@ -43,6 +43,8 @@ declare module 'orca' {
     'bot.models': { output: Record<string, ChatModel> }
     /** A "show this bot" another plugin left for the Team view (Bot Metrics' canvas), taken once. */
     'team.focus': { output: { repo: string; bot: string | null } | null }
+    /** The picture uploaded for one bot in Orca, when there is one. */
+    'bot.avatar': { input: { name: string }; output: { avatar: string | null } }
     /** Shows the Team panel (from the setup panel's button). */
     'team.open': { output: { opened: boolean; detail: string } }
   }

@@ -6,7 +6,7 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
-  applySouls, botPrompt, botStates, changeStation, checks, defaultEnv, EDITABLE, lines, live, openPanel, pluginVersion, readFactoryFile, repoInfo,
+  applySouls, botPrompt, botStates, changeStation, checks, defaultEnv, EDITABLE, lines, live, openPanel, orcaAvatar, pluginVersion, readFactoryFile, repoInfo,
   saveTeam, setBotModel, setPaused, startJob, stateDir, takeFocus, teamNames, teamView, updateReady, writeFactoryFile, type ChatModel, type Editable, type Env, type Job, type JobKind
 } from './core'
 import { listNeeds, messages, needsOf, readBoard, type RepoNeeds } from './notify'
@@ -258,6 +258,12 @@ export function activateWith(orca: OrcaWorkerApi, env: Env, firstLookMs = FIRST_
     return (v && typeof v === 'object' ? v : {}) as Record<string, ChatModel>
   }
   orca.panels.handle('bot.models', botModels)
+
+  // One bot per request: together the pictures would pass the panel's size limit.
+  orca.panels.handle('bot.avatar', async ({ name }) => {
+    if (typeof name !== 'string' || !name || name.length > 60) throw bad('name a bot')
+    return { avatar: orcaAvatar(env, name) }
+  })
 
   orca.panels.handle('bot.setModel', async ({ name, model, effort }) => {
     if (typeof name !== 'string' || !name || typeof model !== 'string' || typeof effort !== 'string') throw bad('name a bot, a model and an effort')

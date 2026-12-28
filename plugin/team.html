@@ -183,7 +183,7 @@
 <div class="savebar" id="savebar"></div>
 <aside class="drawer" id="drawer"></aside>
 <script>
-  // Bot Factory's Team view. Talks only to this plugin's worker: repos.list, team.get, team.save, team.focus, bot.models, bot.setModel.
+  // Bot Factory's Team view. Talks only to this plugin's worker: repos.list, team.get, team.save, team.focus, bot.models, bot.setModel, bot.avatar.
   // The board is an editor: bots (rows), columns (the workflow's stages) and stations (tiles) are changed in a draft here,
   // then Save shows the change to factory/stations.tsv and factory/team.json, writes both, and hands the table to the
   // running scheduler, which uses it from its next tick.
@@ -211,7 +211,7 @@
 
   // view: what the worker read. d: the draft being edited. base: the draft as read, to tell what changed.
   // panel: the drawer ({ kind: 'station', i } | { kind: 'bot', i } | { kind: 'col', i } | { kind: 'review', result }).
-  const S = { repos: [], repo: '', view: null, err: '', toast: null, focus: '', d: null, base: '', panel: null, drag: null, chat: {}, chatSet: {} }
+  const S = { repos: [], repo: '', view: null, err: '', toast: null, focus: '', avatars: {}, d: null, base: '', panel: null, drag: null, chat: {}, chatSet: {} }
   const botKey = (s) => String(s || '').replace(/\(.*\)/, '').toLowerCase().replace(/[^a-z0-9]/g, '')
   const same = (a, b) => botKey(a) !== '' && botKey(a) === botKey(b)
   const clone = (x) => JSON.parse(JSON.stringify(x))
@@ -236,6 +236,7 @@
     try {
       S.view = await call('team.get', repo ? { repo } : {}, 60000)
       S.chat = {}
+      S.avatars = {}
       S.chatSet = await call('bot.models', null, 15000).catch(() => ({}))
       if (S.view) { S.repo = S.view.repo.path; S.d = fromView(S.view); S.base = JSON.stringify(S.d) }
     } catch (e) {
@@ -290,7 +291,28 @@
 
   // ---------- small pieces ----------
   const ini = (n) => String(n || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()
-  const avatarOf = (name) => { const b = S.view.bots.find((x) => x.name.toLowerCase() === String(name).toLowerCase()); return b && b.avatar }
+  // The picture set in Orca (asked once per bot, one request at a time), else the plugin's.
+  let avatarQueue = Promise.resolve()
+  function orcaAvatar(name) {
+    const key = String(name).toLowerCase(), seen = S.avatars
+    if (key in seen) return seen[key]
+    const b = state(name)
+    if (!b || !b.home) return null
+    seen[key] = null
+    avatarQueue = avatarQueue.then(async () => {
+      const r = await call('bot.avatar', { name: b.name }, 15000).catch(() => null)
+      if (!r || !r.avatar || seen !== S.avatars) return
+      seen[key] = r.avatar
+      boardOnly()
+      // boardOnly leaves the drawer alone (it may be typed in): only its picture changes.
+      const p = S.panel
+      const shown = p && (p.kind === 'bot' ? S.d.board.bots[p.i].name : p.kind === 'station' ? S.d.rows[p.i].bot : '')
+      const head = $('drawer').querySelector('header')
+      if (head && String(shown || '').toLowerCase() === key) head.firstElementChild.outerHTML = face(shown)
+    })
+    return null
+  }
+  const avatarOf = (name) => orcaAvatar(name) || (S.view.bots.find((x) => x.name.toLowerCase() === String(name).toLowerCase()) || {}).avatar
   const face = (name) => { const a = avatarOf(name); return a ? `<img src="${a}" alt="">` : `<span class="ini">${esc(ini(name))}</span>` }
   const chip = (l) => `<span class="m" style="--mc:${MODELC[l.label] || 'var(--red)'}" title="${esc(`${l.label}:${l.model} · runs on ${AGENTN[agentOf(l.label)]}`)}">${esc(l.label === 'omp' ? `OMP ${MODELN[tierOf(l)]}` : MODELN[l.label] || l.label)}</span>`
   function chainHtml(r) {

@@ -359,6 +359,26 @@ export function pickableBots(env: Env): BotState[] {
   return botStates(env, undefined, found.sort((a, b) => a.name.localeCompare(b.name)))
 }
 
+// A panel request may answer at most 1 MiB, and base64 adds a third.
+const AVATAR_MAX = 700_000
+
+/** The picture uploaded for a bot in Orca, as a data URL; the bot is found by name, as the picker does. null when it has
+ *  none (Orca's own mascots are not files) or the file is too big to send to a panel. */
+export function orcaAvatar(env: Env, name: string): string | null {
+  const home = orcaBots(env).get(name.toLowerCase())
+  if (!home) return null
+  try {
+    if (!String(JSON.parse(read(path.join(home, 'bot.json')) ?? '{}').avatar ?? '').startsWith('upload:')) return null
+    for (const [ext, type] of [['png', 'png'], ['jpg', 'jpeg'], ['jpeg', 'jpeg'], ['webp', 'webp']]) {
+      const f = path.join(home, `avatar.${ext}`)
+      if (fs.existsSync(f) && fs.statSync(f).size <= AVATAR_MAX) return `data:image/${type};base64,${fs.readFileSync(f).toString('base64')}`
+    }
+  } catch {
+    /* unreadable: the plugin's avatar stands in */
+  }
+  return null
+}
+
 const q = (s: string) => `"${s.replace(/(["\\$`])/g, '\\$1')}"`
 
 /** What to paste into any Orca bot's chat so it offers the missing bots as cards. */
@@ -794,7 +814,8 @@ export async function takeFocus(repos: string[], now = Date.now()): Promise<{ re
 }
 
 /** Shows one of this plugin's panels with `orca plugin open`, the one way Orca offers to show a panel from outside
- *  it. The plugin's key comes from `orca plugin list` (an installed copy and a development folder differ). */
+ *  it. The key is this copy's own: an installed copy runs from `plugins/<publisher>.bot-factory/<hash>/`. A development
+ *  folder is not named so; then `orca plugin list` gives the copy that is not disabled, a running one first. */
 export async function openPanel(env: Env, panel: string): Promise<{ opened: boolean; detail: string }> {
   const list = await run(env.orca, ['plugin', 'list', '--json'])
   let key = ''
@@ -802,11 +823,13 @@ export async function openPanel(env: Env, panel: string): Promise<{ opened: bool
     const j = JSON.parse(list.out)
     const plugins: { pluginKey?: string; status?: string; panels?: { id?: string }[] }[] = j.result?.plugins ?? j.plugins ?? []
     const mine = plugins.filter((p) => typeof p.pluginKey === 'string' && /(^|\.)bot-factory$/.test(p.pluginKey) && (p.panels ?? []).some((x) => x.id === panel))
-    key = (mine.find((p) => p.status === 'enabled') ?? mine[0])?.pluginKey ?? ''
+    const own = path.basename(path.dirname(env.src))
+    const on = mine.filter((p) => p.status !== 'disabled')
+    key = (mine.find((p) => p.pluginKey === own) ?? on.find((p) => p.status === 'running') ?? on[0])?.pluginKey ?? ''
   } catch {
     /* Orca not reachable */
   }
-  if (!key) return { opened: false, detail: 'Bot Factory is not installed in this Orca, or Orca is not reachable.' }
+  if (!key) return { opened: false, detail: 'Bot Factory is not installed or enabled in this Orca, or Orca is not reachable.' }
   const r = await run(env.orca, ['plugin', 'open', key, '--panel', panel, '--json'])
   return { opened: r.code === 0, detail: r.code === 0 ? key : r.out.slice(0, 300) }
 }
